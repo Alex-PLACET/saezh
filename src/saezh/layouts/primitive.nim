@@ -1,0 +1,303 @@
+## `PrimitiveArray[T]`: fixed-width primitive values.
+
+proc primitiveValuesBuffer[T: PrimitiveType](values: openArray[T]): Buffer =
+  when T is bool:
+    var bits: seq[bool]
+    for v in values:
+      bits.add v
+    packBits(bits)
+  elif T is DaysTimeInterval or T is MonthDayNanoInterval:
+    toBuffer(values)
+  else:
+    toBuffer(values)
+
+proc rawValue[T: PrimitiveType](a: PrimitiveArray[T], physical: int): T =
+  when T is bool:
+    T(getBit(a.base.buffers[1].dataPtr, physical))
+  elif T is DaysTimeInterval or T is MonthDayNanoInterval:
+    load[T](a.base.buffers[1], physical)
+  elif sizeof(T) <= 8:
+    load[T](a.base.buffers[1], physical)
+  else:
+    load[T](a.base.buffers[1], physical)
+
+proc storeRaw[T: PrimitiveType](a: var PrimitiveArray[T], physical: int, v: T) =
+  a.base.buffers[1].ensureOwned()
+  when T is bool:
+    setBit(a.base.buffers[1].dataPtr, physical, v)
+  else:
+    store(a.base.buffers[1], physical, v)
+
+# --- constructors -----------------------------------------------------------
+
+proc newPrimitiveArray*[T: PrimitiveType](values: openArray[T],
+    validity: openArray[bool] = [], nullable = true, name = "",
+    metadata: openArray[(string, string)] = []): PrimitiveArray[T] =
+  ## Builds an array from raw values; `validity[i] = false` marks a null.
+  ##
+  ## An empty `validity` means all values are valid; a different length raises
+  ## `ValueError`.
+  checkValidity(validity, values.len)
+  var nulls = 0
+  for v in validity:
+    if not v:
+      inc nulls
+  var bufs: seq[Buffer]
+  if nulls > 0:
+    bufs.add packBits(validity)
+  else:
+    bufs.add newBuffer(0)
+  bufs.add primitiveValuesBuffer(values)
+  result.base = newArrayFromBuffers(dataType(arrowKind(T)), values.len, bufs)
+  if nullable:
+    result.base.flags = {afNullable}
+  result = withSchema(result, name, metadata, nullable)
+
+proc newPrimitiveArray*[T: PrimitiveType](values: openArray[Option[T]],
+    nullable = true, name = "",
+    metadata: openArray[(string, string)] = []): PrimitiveArray[T] =
+  ## Builds an array from optional values; `none(T)` becomes a null slot.
+  var raw = newSeq[T](values.len)
+  var validity = newSeq[bool](values.len)
+  var nulls = 0
+  for i, v in values:
+    if v.isSome:
+      raw[i] = v.get
+      validity[i] = true
+    else:
+      inc nulls
+  var bufs: seq[Buffer]
+  if nulls > 0:
+    bufs.add packBits(validity)
+  else:
+    bufs.add newBuffer(0)
+  bufs.add primitiveValuesBuffer(raw)
+  result.base = newArrayFromBuffers(dataType(arrowKind(T)), values.len, bufs)
+  if nullable:
+    result.base.flags = {afNullable}
+  result = withSchema(result, name, metadata, nullable)
+
+proc newPrimitiveArray*[T: PrimitiveType](data: sink Buffer, length: int,
+    validity: sink Buffer = Buffer(), nullable = true, name = "",
+    metadata: openArray[(string, string)] = []): PrimitiveArray[T] =
+  ## Adopts existing buffers without copying: `validity` may be empty (all
+  ## valid) and `data` must hold at least `length` values.
+  var bufs = @[validity, data]
+  result.base = newArrayFromBuffers(dataType(arrowKind(T)), length, bufs)
+  if nullable:
+    result.base.flags = {afNullable}
+  result = withSchema(result, name, metadata, nullable)
+
+# --- element access ---------------------------------------------------------
+
+proc `[]`*[T: PrimitiveType](a: PrimitiveArray[T], i: int): Option[T] =
+  ## Element `i` as an option, `none` when the slot is null.
+  ##
+  ## Raises `IndexDefect` when out of range.
+  checkIndex(a.base, i)
+  if not isNullAt(a.base, i):
+    some(a.rawValue(a.base.offset + i))
+  else:
+    none(T)
+
+proc value*[T: PrimitiveType](a: PrimitiveArray[T], i: int): T =
+  ## Raw slot value ignoring validity; null slots yield unspecified data.
+  ##
+  ## Raises `IndexDefect` when out of range.
+  checkIndex(a.base, i)
+  a.rawValue(a.base.offset + i)
+
+iterator items*[T: PrimitiveType](a: PrimitiveArray[T]): Option[T] =
+  ## Iterates elements as options, `none` for nulls.
+  for i in 0 ..< a.base.len:
+    yield a[i]
+
+iterator pairs*[T: PrimitiveType](a: PrimitiveArray[T]): (int, Option[T]) =
+  ## Iterates `(index, value)` pairs.
+  for i in 0 ..< a.base.len:
+    yield (i, a[i])
+
+iterator values*[T: PrimitiveType](a: PrimitiveArray[T]): T =
+  ## Iterates raw slot values, skipping the validity check.
+  for i in 0 ..< a.base.len:
+    yield a.rawValue(a.base.offset + i)
+
+iterator validity*[T: PrimitiveType](a: PrimitiveArray[T]): bool =
+  ## Iterates the validity bitmap as booleans (true = valid).
+  for i in 0 ..< a.base.len:
+    yield not isNullAt(a.base, i)
+
+proc zeroNullValues*[T: PrimitiveType](a: var PrimitiveArray[T],
+                                       fill = default(T)) =
+  ## Overwrites the payload of null slots with `fill` so the data buffer holds
+  ## no stale bytes; the validity bitmap is unchanged.
+  for i in 0 ..< a.base.len:
+    if isNullAt(a.base, i):
+      a.storeRaw(a.base.offset + i, fill)
+
+# --- writes -----------------------------------------------------------------
+
+proc `[]=`*[T: PrimitiveType](a: var PrimitiveArray[T], i: int,
+                              v: Option[T]) =
+  ## Replaces element `i`; `i == len(a)` appends. Any other out-of-range index
+  ## raises `IndexDefect`.
+  if i < 0 or i > a.base.len:
+    raise newException(IndexDefect,
+      "index " & $i & " not in 0 ..< " & $(a.base.len + 1))
+  var validity: seq[bool]
+  var raw: seq[T]
+  if v.isSome:
+    validity = @[true]
+    raw = @[v.get]
+  else:
+    validity = @[false]
+    raw = @[default(T)]
+  var tmp = newPrimitiveArray(raw, validity, nullable = false)
+  if i == a.base.len:
+    insertRange(a.base, i, tmp.base, 0, 1)
+  else:
+    deleteRange(a.base, i, 1)
+    insertRange(a.base, i, tmp.base, 0, 1)
+
+proc `[]=`*[T: PrimitiveType](a: var PrimitiveArray[T], i: int, v: T) =
+  ## Replaces element `i` with a non-null value.
+  a[i] = some(v)
+
+proc setNull*[T: PrimitiveType](a: var PrimitiveArray[T], i: int) =
+  ## Marks element `i` null; raises `IndexDefect` when out of range.
+  a[i] = none(T)
+
+proc appendSlot[T: PrimitiveType](a: var PrimitiveArray[T], v: Option[T]) =
+  ## Appends one slot in place: validity bit, payload, length bump. `add` uses
+  ## this so a single append does not build a one-element temp array.
+  prepareMutation(a.base)
+  let physical = a.base.offset + a.base.len
+  if v.isNone or a.base.nullCount > 0 or a.base.buffers[0].len > 0:
+    materializeValidity(a.base)
+    a.base.buffers[0].setLen(max((physical + 8) shr 3, a.base.buffers[0].len))
+    setBit(a.base.buffers[0].dataPtr, physical, v.isSome)
+  if v.isNone:
+    inc a.base.nullCount
+  when T is bool:
+    a.base.buffers[1].setLen(max((physical + 8) shr 3, a.base.buffers[1].len))
+    setBit(a.base.buffers[1].dataPtr, physical, v.isSome and v.get)
+  else:
+    # The payload is written for nulls too (as `default(T)`), matching the
+    # one-element `insertRange` path this replaced, so a truncated-then-regrown
+    # slot can never expose stale bytes.
+    a.base.buffers[1].setLen(max((physical + 1) * sizeof(T),
+                                 a.base.buffers[1].len))
+    store(a.base.buffers[1], physical, v.get(default(T)))
+  inc a.base.length
+
+proc add*[T: PrimitiveType](a: var PrimitiveArray[T], v: Option[T]) =
+  ## Appends one optional value (`none` appends a null).
+  a.appendSlot(v)
+
+proc add*[T: PrimitiveType](a: var PrimitiveArray[T], v: T) =
+  ## Appends one non-null value.
+  a.appendSlot(some(v))
+
+proc add*[T: PrimitiveType](a: var PrimitiveArray[T], vals: openArray[Option[T]]) =
+  ## Appends several optional values; a no-op for an empty slice.
+  if vals.len == 0:
+    return
+  var tmp = newPrimitiveArray(vals, nullable = false)
+  insertRange(a.base, a.base.len, tmp.base, 0, vals.len)
+
+proc add*[T: PrimitiveType](a: var PrimitiveArray[T], vals: openArray[T]) =
+  ## Appends several non-null values.
+  if vals.len == 0:
+    return
+  var tmp = newPrimitiveArray(vals, nullable = false)
+  insertRange(a.base, a.base.len, tmp.base, 0, vals.len)
+
+proc insert*[T: PrimitiveType](a: var PrimitiveArray[T], v: Option[T], i: int) =
+  ## Inserts one optional value before index `i`; out-of-range `i` raises
+  ## `IndexDefect` from the range edit.
+  var tmp = newPrimitiveArray([v], nullable = false)
+  insertRange(a.base, i, tmp.base, 0, 1)
+
+proc insert*[T: PrimitiveType](a: var PrimitiveArray[T], v: T, i: int) =
+  ## Inserts one non-null value before index `i`.
+  a.insert(some(v), i)
+
+proc insert*[T: PrimitiveType](a: var PrimitiveArray[T],
+                               vals: openArray[Option[T]], i: int) =
+  ## Inserts several optional values before index `i`; empty input is a no-op.
+  if vals.len == 0:
+    return
+  var tmp = newPrimitiveArray(vals, nullable = false)
+  insertRange(a.base, i, tmp.base, 0, vals.len)
+
+proc insert*[T: PrimitiveType](a: var PrimitiveArray[T], vals: openArray[T],
+                               i: int) =
+  ## Inserts several non-null values before index `i`.
+  if vals.len == 0:
+    return
+  var tmp = newPrimitiveArray(vals, nullable = false)
+  insertRange(a.base, i, tmp.base, 0, vals.len)
+
+proc delete*[T: PrimitiveType](a: var PrimitiveArray[T], i: int) =
+  ## Removes element `i`; raises `IndexDefect` when out of range.
+  checkIndex(a.base, i)
+  deleteRange(a.base, i, 1)
+
+proc delete*[T: PrimitiveType](a: var PrimitiveArray[T], s: Slice[int]) =
+  ## Removes the inclusive slice `s`; raises `IndexDefect` when it exceeds the
+  ## array.
+  if s.b >= a.base.len or s.a < 0:
+    raise newException(IndexDefect,
+      "index " & $s.b & " not in 0 ..< " & $a.base.len)
+  let count = s.b - s.a + 1
+  if count > 0:
+    deleteRange(a.base, s.a, count)
+
+proc setLen*[T: PrimitiveType](a: var PrimitiveArray[T], n: int,
+                               fill: Option[T] = none(T)) =
+  ## Resizes to `n`, growing with `fill` (null by default).
+  ##
+  ## Raises `ValueError` for a negative length.
+  if n < 0:
+    raise newException(ValueError, "negative length")
+  if n < a.base.len:
+    deleteRange(a.base, n, a.base.len - n)
+  elif n > a.base.len:
+    var vals = newSeq[Option[T]](n - a.base.len)
+    for i in 0 ..< vals.len:
+      vals[i] = fill
+    a.add(vals)
+
+proc pop*[T: PrimitiveType](a: var PrimitiveArray[T]): Option[T] =
+  ## Removes and returns the last element; raises `IndexDefect` when empty.
+  if a.base.len == 0:
+    raise newException(IndexDefect, "pop from empty array")
+  result = a[a.base.len - 1]
+  deleteRange(a.base, a.base.len - 1, 1)
+
+proc `[]`*[T: PrimitiveType](a: PrimitiveArray[T], i: BackwardsIndex): Option[T] =
+  ## Indexes from the end (`a[^1]` is the last element).
+  a[a.base.len - int(i)]
+
+# --- timezone ---------------------------------------------------------------
+
+template timestampType(T: typedesc): bool =
+  when T is TimestampSeconds or T is TimestampMilliseconds or
+       T is TimestampMicroseconds or T is TimestampNanoseconds:
+    true
+  else:
+    false
+
+proc timezone*[T: PrimitiveType](a: PrimitiveArray[T]): string =
+  ## Timezone of a timestamp array; empty for other kinds.
+  when timestampType(T):
+    a.base.dtype.timezone
+  else:
+    ""
+
+proc `timezone=`*[T: PrimitiveType](a: var PrimitiveArray[T], tz: string) =
+  ## Sets the timestamp timezone; raises `ValueError` for non-timestamp arrays.
+  when timestampType(T):
+    a.base.dtype.timezone = tz
+  else:
+    raise newException(ValueError, "not a timestamp array")

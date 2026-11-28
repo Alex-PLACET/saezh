@@ -1,0 +1,12 @@
+# Nim build output: binaries, nimcache, coverage, sanitizer and bench artifacts.
+build/
+
+# Ad-hoc `nim c tests/test_foo.nim` output; `nimble test` writes to build/bin/.
+# Matches the compiled executable only, never `tests/test_foo.nim`.
+tests/test_*
+!tests/test_*.nim
+
+# Editor and OS noise.
+*~
+*.swp
+.DS_Store
