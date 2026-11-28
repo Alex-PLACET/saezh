@@ -1,0 +1,39 @@
+name: Integration
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  archery:
+    name: archery (external library vs Arrow C++)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      # GHCR registry cache: the Arrow C++ layers exceed the Actions cache quota.
+      - name: Cache reference
+        run: echo "CACHE_REF=ghcr.io/${GITHUB_REPOSITORY,,}/integration-cache" >> "$GITHUB_ENV"
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ci/docker/integration.dockerfile
+          tags: saezh/integration-tests
+          load: true
+          cache-from: type=registry,ref=${{ env.CACHE_REF }}
+          # Only trusted branch builds refresh the cache; PRs read it.
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0},mode=max', env.CACHE_REF) || '' }}
+      - run: bash ci/run_archery.sh
+        env:
+          SKIP_IMAGE_BUILD: '1'

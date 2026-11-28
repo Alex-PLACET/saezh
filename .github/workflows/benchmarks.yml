@@ -1,0 +1,82 @@
+name: Benchmarks
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  bench:
+    name: nimble bench
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: '2.4.x'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      # Shared runners are noisy: results are reported, never gated on.
+      # Pull requests run the quick sizes as a compile-and-run smoke test.
+      - name: Run benchmarks
+        run: |
+          nimble bench ${{ github.event_name == 'pull_request' && '-- --quick' || '' }} | tee bench.md
+          cat bench.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench-results
+          path: bench.md
+
+  cross:
+    name: saezh vs Arrow C++ (latest release)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: '2.4.x'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Resolve latest Arrow release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="$(gh api repos/apache/arrow/releases/latest --jq .tag_name)"
+          echo "ARROW_VERSION=${tag#apache-arrow-}" >> "$GITHUB_ENV"
+          echo "ARROW_CPP=$PWD/build/arrow/${tag}/cpp" >> "$GITHUB_ENV"
+      - uses: actions/cache@v6
+        id: arrow-cache
+        with:
+          path: build/arrow
+          key: arrow-${{ env.ARROW_VERSION }}-${{ runner.os }}-${{ hashFiles('benchmarks/cross/build_arrow.sh') }}
+      - name: Build libarrow (Release, core only)
+        if: steps.arrow-cache.outputs.cache-hit != 'true'
+        run: |
+          bash benchmarks/cross/build_arrow.sh build/arrow "$ARROW_VERSION"
+          # Keep headers and the library; objects only bloat the cache.
+          find build/arrow -name '*.o' -delete
+      # Time Arrow on this runner: a baseline from another host is not comparable.
+      # Pull requests run the quick sizes (scratch report, no baseline).
+      - name: Run comparison
+        env:
+          ARROW_BASELINE: ${{ github.workspace }}/build/bench/cross/BASELINE-ci.md
+        run: |
+          nimble benchCross -- --verify-cases
+          if [[ "${{ github.event_name }}" == pull_request ]]; then
+            nimble benchCross -- --quick
+          else
+            nimble benchCross
+          fi
+      - name: Publish report
+        run: |
+          report=benchmarks/RESULTS-cross.md
+          [[ "${{ github.event_name }}" == pull_request ]] && report=build/bench/cross/RESULTS-cross-quick.md
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          python3 benchmarks/cross/plot_results.py build/bench/cross/arrow.md build/bench/cross/nim.md build/bench/cross/ratio.svg 50 "$([[ "${{ github.event_name }}" == pull_request ]] && echo 1000 || echo 100000)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cross-results
+          path: |
+            benchmarks/RESULTS-cross.md
+            build/bench/cross/*.md
+            build/bench/cross/ratio.svg
