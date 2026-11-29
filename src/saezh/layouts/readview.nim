@@ -1,12 +1,6 @@
 ## Read-only primitive access with a stable, cached payload header.
 
 type
-  PrimitiveReadHeader[T: PrimitiveType] = object
-    data: pointer
-    length: int
-    when T is bool:
-      bitOffset: int
-
   PrimitiveReadView*[T: PrimitiveType] = object
     ## Read-only raw access retaining the array's buffer owners and metadata.
     ## Unlike mutable wrappers, its payload pointer cannot be invalidated by
@@ -21,17 +15,6 @@ type
     ## trivially copyable. It **borrows**: keep the source view alive and
     ## un-reassigned for as long as this value is used.
     header: PrimitiveReadHeader[T]
-
-proc makeReadHeader[T: PrimitiveType](a: Array): PrimitiveReadHeader[T] =
-  result.length = a.len
-  if a.len > 0:
-    let data = a.buffers[1].dataPtr
-    when T is bool:
-      result.data = offsetPtr(data, a.offset shr 3)
-      result.bitOffset = a.offset and 7
-    else:
-      result.data = cast[pointer](cast[uint](data) +
-        uint(a.offset) * uint(sizeof(T)))
 
 proc `=copy`[T: PrimitiveType](dst: var PrimitiveReadView[T],
                               src: PrimitiveReadView[T]) =
@@ -117,7 +100,7 @@ proc headerLen*[T: PrimitiveType](h: PrimitiveReadHeader[T]): int {.inline.} =
   ## Logical element count of a header obtained from `header`.
   h.length
 
-iterator values*[T: PrimitiveType](a: PrimitiveReadView[T], n: int): T =
+iterator rawValues*[T: PrimitiveType](a: PrimitiveReadView[T], n: int): T =
   ## Raw slot values of the first `n` elements, skipping the validity check.
   ##
   ## `n` is validated once here; the loop then iterates a zero-copy window
@@ -126,14 +109,14 @@ iterator values*[T: PrimitiveType](a: PrimitiveReadView[T], n: int): T =
   ## exceeds `a.len`.
   ##
   ## ```nim
-  ## for v in view.values(n):
+  ## for v in view.rawValues(n):
   ##   checksum = checksum xor v
   ## ```
   let window = a.prefixTo(n)
   for i in 0 ..< window.len:
     yield window.value(i)
 
-iterator values*[T: PrimitiveType](a: PrimitiveReadSlice[T], n: int): T =
+iterator rawValues*[T: PrimitiveType](a: PrimitiveReadSlice[T], n: int): T =
   ## Raw slot values of the first `n` elements of the window; see the
   ## `PrimitiveReadView` overload.
   let window = a.prefixTo(n)

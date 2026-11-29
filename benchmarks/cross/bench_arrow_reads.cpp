@@ -246,7 +246,7 @@ struct Scan
 
 // raw-view-indexed deliberately reuses scan_raw_indexed: the read-view mode's
 // Arrow counterpart is the existing unchecked Value scan over an explicit n.
-constexpr Scan kScans[9] = {
+constexpr Scan kScans[10] = {
     {"raw-indexed", scan_raw_indexed},
     {"checked-indexed", scan_checked_indexed},
     {"optional-indexed", scan_optional_indexed},
@@ -255,6 +255,7 @@ constexpr Scan kScans[9] = {
     {"raw-view-indexed", scan_raw_indexed},
     {"raw-view-full", scan_raw_view_full},
     {"raw-view-prefix", scan_raw_view_prefix},
+    {"raw-mutable-scan", scan_raw},
     {"raw-indexed-checked", scan_raw_indexed_checked},
 };
 
@@ -264,6 +265,7 @@ std::uint32_t expected_sum(const char* mode, int oi, int di)
         std::strcmp(mode, "raw-view-indexed") == 0 ||
         std::strcmp(mode, "raw-view-full") == 0 ||
         std::strcmp(mode, "raw-view-prefix") == 0 ||
+        std::strcmp(mode, "raw-mutable-scan") == 0 ||
         std::strcmp(mode, "raw-indexed-checked") == 0)
     {
         return kRawSum[oi];

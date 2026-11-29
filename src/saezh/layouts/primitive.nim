@@ -91,6 +91,25 @@ proc newPrimitiveArray*[T: PrimitiveType](data: sink Buffer, length: int,
     result.base.flags = {afNullable}
   result = withSchema(result, name, metadata, nullable)
 
+# --- read header ------------------------------------------------------------
+
+proc readHeader*[T: PrimitiveType](a: PrimitiveArray[T]):
+    PrimitiveReadHeader[T] {.inline.} =
+  ## Snapshot of the payload pointer and length for repeated raw reads.
+  ##
+  ## **Computed on demand and never stored**, so it cannot go stale: any
+  ## mutation that moves or reallocates the buffer is followed by a fresh call.
+  ## It is only valid while the array is not resized, appended to, or
+  ## otherwise reallocated — the same window in which any pointer into the
+  ## buffer is valid. Copying the 24-byte result is free.
+  ##
+  ## ```nim
+  ## let h = a.readHeader          # once, before the loop
+  ## for i in 0 ..< h.headerLen:
+  ##   checksum = checksum xor h.readAt(i)
+  ## ```
+  makeReadHeader[T](a.base)
+
 # --- element access ---------------------------------------------------------
 
 proc `[]`*[T: PrimitiveType](a: PrimitiveArray[T], i: int): Option[T] {.inline.} =
@@ -199,6 +218,28 @@ iterator values*[T: PrimitiveType](a: PrimitiveArray[T]): T =
     let off = uint(a.base.offset)
     for i in 0 ..< length:
       yield rawPrimitiveValue(T, data, cast[int](off + uint(i)))
+
+iterator rawValues*[T: PrimitiveType](a: PrimitiveArray[T], n: int): T =
+  ## Raw slot values of the first `n` elements, skipping the validity check.
+  ##
+  ## `n` is validated **once**, before the loop; the loop bound then already
+  ## proves every access in range, so no per-element check remains and the
+  ## compiler can vectorize. Raises `IndexDefect` when `n` is negative or
+  ## exceeds `a.len`. Do not resize or otherwise reallocate `a` while
+  ## iterating.
+  if n < 0 or n > a.base.len:
+    raise newException(IndexDefect,
+      "count " & $n & " not in 0 .. " & $a.base.len)
+  if n > 0:
+    let h = a.readHeader
+    for i in 0 ..< n:
+      when T is bool:
+        yield T(getBit(h.data, cast[int](uint(h.bitOffset) + uint(i))))
+      else:
+        var v: T
+        copyMem(addr v, cast[pointer](cast[uint](h.data) +
+          uint(i) * uint(sizeof(T))), sizeof(T))
+        yield v
 
 iterator validity*[T: PrimitiveType](a: PrimitiveArray[T]): bool =
   ## Iterates the validity bitmap as booleans (true = valid).

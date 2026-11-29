@@ -139,31 +139,40 @@ full-length loop is an explicit additional case, not a replacement.
 
 | Indexed workload | saezh ns/slot | Arrow ns/slot | Bounds contract |
 |---|---:|---:|---|
-| Mutable `value(i)`, separate `n` | 0.84–0.85 | 0.71 | Both checked; C++ benchmark-local reference |
-| `view.values(n)`, separate `n` | **0.27–0.28** | 0.23–0.26 | saezh checked; Arrow unchecked |
-| Owning view, own length | **0.26–0.27** | 0.23–0.25 | saezh checked; Arrow unchecked |
-| `prefixTo(n)` window, own length | **0.23–0.27** | 0.24–0.27 | saezh checked; Arrow unchecked |
+| Mutable `value(i)`, separate `n` | 1.91–1.97 | 0.28–0.29 | Both checked; C++ benchmark-local reference |
+| Mutable `rawValues(n)` | **0.28–0.32** | 0.28–0.30 | saezh checked; Arrow unchecked |
+| Mutable `values` iterator | **0.28–0.29** | 0.29–0.30 | saezh checked; Arrow unchecked |
+| `view.values(n)`, separate `n` | **0.28–0.31** | 0.28–0.29 | saezh checked; Arrow unchecked |
+| Owning view, own length | **0.28–0.31** | 0.28–0.29 | saezh checked; Arrow unchecked |
+| `prefixTo(n)` window, own length | **0.28–0.29** | 0.28–0.29 | saezh checked; Arrow unchecked |
 
-Every read-view form now matches unchecked Arrow; `prefixTo` is zero-copy
-(measured 0 allocation).
+Every read path now reaches parity with unchecked Arrow while bounds and
+null-unchecked access semantics stay as they were. `prefixTo` is zero-copy.
 
-Three separate costs had to go:
+**Mutable arrays need no new type.** `a.readHeader` computes the same 24-byte
+pointer+length on demand and never stores it, so there is nothing to
+invalidate: a mutation, append or resize simply means the next `readHeader`
+sees the new buffer. `a.rawValues(n)` validates `n` once and then walks the
+array's own header, with no per-element check (1.9 -> 0.3 ns). The existing
+`a.values` iterator was already at 0.29.
 
-1. **Per-element `Array` copy.** Binding a whole `PrimitiveReadView` per element
-   materialized its owned `Array` — Nim emits `nimZeroMem` plus a struct
-   assignment even under `{.cursor.}` inside an inlined template. `view.header`
-   is a 24-byte value, so binding that instead is free. (12 ns -> 1.3 ns)
-2. **The error channel.** `value`/`readAt` were procs, so every iteration
-   carried `if (nimErr_)`, which blocked vectorization. As templates the bounds
-   raise belongs to the caller. (1.3 -> 0.20 ns)
-3. **An unprovable separate bound.** With a loop over `n` and a check against
-   `view.len`, the comparison is real per-element work and the loop stays
-   scalar (1.16 ns). Validating `n` once and iterating a window whose own
-   length is `n` makes the two bounds the same value. `view.values(n)` does
-   this internally. (1.16 -> 0.28 ns)
+Four distinct costs were removed across these paths:
 
-A guard alone (`if n <= view.len`) does not work — measured worse (1.68 ns) —
-because the accessor still checks against `view.len`, not `n`.
+1. **Per-element wrapper materialization.** Binding a `PrimitiveArray` or
+   `PrimitiveReadView` element-wise copies its 184-byte owned `Array` — Nim
+   emits `nimZeroMem` plus a struct assignment even under `{.cursor.}` inside
+   an inlined template. The 24-byte header makes binding free. (12 -> 1.3 ns)
+2. **The error channel.** `value`/`readAt` as procs carried `if (nimErr_)` per
+   element and blocked vectorization; as templates the bounds raise belongs to
+   the caller. (1.3 -> 0.20 ns)
+3. **An unprovable separate bound.** A loop over `n` checking against
+   `view.len` keeps a real per-element comparison and stays scalar
+   (1.16 ns). Validating `n` once, then iterating a range whose own length is
+   `n`, makes both bounds one value. (1.16 -> 0.28 ns)
+4. **A guard is not a proof.** `if n <= view.len` before the loop measured
+   *worse* (1.68 ns): the accessor still compares against `view.len`, not `n`.
+
+`prefixTo` is also available on a window, so narrowing is idempotent.
 
 ### Earlier validity-aware and native scan measurements
 

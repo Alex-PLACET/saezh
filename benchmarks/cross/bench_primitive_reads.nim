@@ -41,7 +41,8 @@ const
   Offsets = [0, 5]
   Modes = ["raw-indexed", "checked-indexed", "optional-indexed",
            "raw-scan", "optional-scan", "raw-view-indexed",
-           "raw-view-full", "raw-view-prefix", "raw-indexed-checked"]
+           "raw-view-full", "raw-view-prefix", "raw-mutable-scan",
+           "raw-indexed-checked"]
   # XOR of the read int32s; row 0 = offset 0, row 1 = offset 5. Raw paths
   # include the payload of null slots (it is always written); checked and
   # optional paths xor nothing for a null.
@@ -115,7 +116,7 @@ proc rawViewIndexed(view: PrimitiveReadView[int32], n: int): int32 {.noinline.} 
   ## `n` validated once by `values(n)`, which then iterates a zero-copy window
   ## so the loop bound and the accessor's bound are the same value.
   var acc = 0'i32
-  for v in view.values(n):
+  for v in view.rawValues(n):
     acc = acc xor v
   barrier()
   keep acc
@@ -142,6 +143,16 @@ proc rawViewPrefix(view: PrimitiveReadSlice[int32], n: int): int32 {.noinline.} 
   keep acc
   acc
 
+proc rawMutableScan(a: PrimitiveArray[int32], n: int): int32 {.noinline.} =
+  ## Mutable array, separately given bound: `rawValues(n)` validates `n` once
+  ## and then walks without a per-element check.
+  var acc = 0'i32
+  for v in a.rawValues(n):
+    acc = acc xor v
+  barrier()
+  keep acc
+  acc
+
 proc runScan(mode: string, a: PrimitiveArray[int32],
              view: PrimitiveReadView[int32], n: int): int32 =
   ## Used by the verification pass only; timing calls the scans directly.
@@ -154,6 +165,7 @@ proc runScan(mode: string, a: PrimitiveArray[int32],
   of "raw-view-indexed": rawViewIndexed(view, n)
   of "raw-view-full": rawViewFull(view, n)
   of "raw-view-prefix": rawViewPrefix(view.prefixTo(n), n)
+  of "raw-mutable-scan": rawMutableScan(a, n)
   of "raw-indexed-checked": rawIndexed(a, n)
   else: raise newException(ValueError, "unknown mode " & mode)
 
@@ -171,7 +183,7 @@ proc buildFull(density: int): PrimitiveArray[int32] =
 proc expectedSum(mode: string, oi, di: int): uint32 =
   case mode
   of "raw-indexed", "raw-scan", "raw-view-indexed", "raw-view-full",
-     "raw-view-prefix", "raw-indexed-checked":
+     "raw-view-prefix", "raw-mutable-scan", "raw-indexed-checked":
     RawSum[oi]
   else:
     CheckedSum[oi][di]
@@ -232,6 +244,7 @@ proc main() =
       timeCase(off, d, "raw-view-indexed", rawViewIndexed, gView)
       timeCase(off, d, "raw-view-full", rawViewFull, gView)
       timeCase(off, d, "raw-view-prefix", rawViewPrefix, gPrefix)
+      timeCase(off, d, "raw-mutable-scan", rawMutableScan, gArr)
       timeCase(off, d, "raw-indexed-checked", rawIndexed, gArr)
 
   keep sinkValue()

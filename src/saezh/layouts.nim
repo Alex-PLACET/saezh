@@ -306,6 +306,7 @@ proc `==`*(a, b: RunEndEncodedArray): bool =
   ## Structural equality of two run-end encoded arrays.
   equalArrays(a.base, b.base)
 
+include saezh/layouts/readheader
 include saezh/layouts/primitive
 include saezh/layouts/readview
 include saezh/layouts/null

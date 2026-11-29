@@ -205,33 +205,72 @@ suite "primitive owning read views":
     var a = newPrimitiveArray[int32]([5'i32, 6, 7, 8])
     let view = a.readView()
     var got: seq[int32]
-    for v in view.values(3):
+    for v in view.rawValues(3):
       got.add v
     check got == @[5'i32, 6, 7]
     # n == 0 yields nothing; n == len yields everything
     var none: seq[int32]
-    for v in view.values(0):
+    for v in view.rawValues(0):
       none.add v
     check none.len == 0
     var all: seq[int32]
-    for v in view.values(view.len):
+    for v in view.rawValues(view.len):
       all.add v
     check all == @[5'i32, 6, 7, 8]
     expect IndexDefect:
-      for v in view.values(-1):
+      for v in view.rawValues(-1):
         discard v
     expect IndexDefect:
-      for v in view.values(view.len + 1):
+      for v in view.rawValues(view.len + 1):
         discard v
     # works on a window too, and narrows further
     var win = view.prefixTo(3)
     var three: seq[int32]
-    for v in win.values(2):
+    for v in win.rawValues(2):
       three.add v
     check three == @[5'i32, 6]
     expect IndexDefect:
-      for v in win.values(4):
+      for v in win.rawValues(4):
         discard v
+
+  ltest "rawValues(n) validates once and tracks mutation":
+    var a = newPrimitiveArray[int32]([5'i32, 6, 7, 8])
+    var got: seq[int32]
+    for v in a.rawValues(3):
+      got.add v
+    check got == @[5'i32, 6, 7]
+    # appending then re-reading sees the new element: no stale header cache
+    a.add(9'i32)
+    var after: seq[int32]
+    for v in a.rawValues(5):
+      after.add v
+    check after == @[5'i32, 6, 7, 8, 9]
+    # zero and full are both fine
+    var none: seq[int32]
+    for v in a.rawValues(0):
+      none.add v
+    check none.len == 0
+    var all: seq[int32]
+    for v in a.rawValues(a.len):
+      all.add v
+    check all == @[5'i32, 6, 7, 8, 9]
+    expect IndexDefect:
+      for v in a.rawValues(-1):
+        discard v
+    expect IndexDefect:
+      for v in a.rawValues(a.len + 1):
+        discard v
+    # works on slices and for bool (bit-packed) payloads too
+    var s = a[1 .. 3]
+    var sliced: seq[int32]
+    for v in s.rawValues(2):
+      sliced.add v
+    check sliced == @[6'i32, 7]
+    var bits = newPrimitiveArray[bool]([true, false, true, true])
+    var flags: seq[bool]
+    for v in bits.rawValues(3):
+      flags.add v
+    check flags == @[true, false, true]
 
   ltest "prefixTo is zero copy and owns nothing":
     var a = newPrimitiveArray[int32](@[1'i32, 2, 3, 4, 5, 6, 7, 8])
