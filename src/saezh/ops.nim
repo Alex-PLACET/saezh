@@ -7,7 +7,7 @@ import std/[options]
 import saezh/[types, buffer, bitmap, value, core, bigint, float16]
 
 # Forward declarations of the dispatcher entry points.
-proc isNullAt*(a: Array, i: int): bool
+proc isNullAt*(a: Array, i: int): bool {.inline.}
   ## Whether logical element `i` is null. This is the *logical* nullity: for
   ## unions the selected member's, for run-end-encoded the run value's, for
   ## dictionaries a null key *or* a null dictionary value. Raises `IndexDefect`

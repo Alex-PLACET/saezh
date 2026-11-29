@@ -93,17 +93,22 @@ proc newPrimitiveArray*[T: PrimitiveType](data: sink Buffer, length: int,
 
 # --- element access ---------------------------------------------------------
 
-proc `[]`*[T: PrimitiveType](a: PrimitiveArray[T], i: int): Option[T] =
+proc `[]`*[T: PrimitiveType](a: PrimitiveArray[T], i: int): Option[T] {.inline.} =
   ## Element `i` as an option, `none` when the slot is null.
   ##
   ## Raises `IndexDefect` when out of range.
-  checkIndex(a.base, i)
-  if not isNullAt(a.base, i):
-    some(a.rawValue(a.base.offset + i))
-  else:
+  # Keep the raising path cold; valid reads need no checkIndex exception poll.
+  if i < 0 or i >= a.base.len:
+    checkIndex(a.base, i)
+    return
+  let physical = cast[int](uint(a.base.offset) + uint(i))
+  if a.base.buffers[0].len > 0 and
+      not getBit(a.base.buffers[0].dataPtr, physical):
     none(T)
+  else:
+    some(rawPrimitiveValue(T, a.base.buffers[1].dataPtr, physical))
 
-proc value*[T: PrimitiveType](a: PrimitiveArray[T], i: int): T =
+proc value*[T: PrimitiveType; I: int = int](a: PrimitiveArray[T], i: I): T {.inline.} =
   ## Raw slot value ignoring validity; null slots yield unspecified data.
   ##
   ## Raises `IndexDefect` when out of range.

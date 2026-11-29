@@ -120,6 +120,19 @@ task bench, "Run benchmarks in release mode (-- --quick for small sizes)":
       " -o:build/bench/bin/" & f & " benchmarks/" & f & ".nim"
     exec "build/bench/bin/" & f & args
 
+task benchCross, "Run the three-way read-only benchmark (needs Arrow + Sparrow Release builds)":
+  ## Cross-implementation suite: saezh here, plus bench_arrow/bench_sparrow
+  ## from benchmarks/cross. Override the C++ checkout paths with ARROW_CPP,
+  ## SPARROW and SPARROW_LIB; see benchmarks/RESULTS-cross.md for the Arrow
+  ## Release build command.
+  # Forward only the suite's own flags: nimble also exposes its internal
+  # command line through commandLineParams(), which the drivers would choke on.
+  var args = ""
+  for a in commandLineParams():
+    if a == "--quick" or a.startsWith("--filter:") or a.startsWith("--out:"):
+      args.add " " & quoteShell(a)
+  exec "bash benchmarks/cross/run_all.sh" & args
+
 task sanitize, "Run unit tests under ASan/UBSan (clang)":
   ## The integration shared library is loaded through `dlopen`, which cannot
   ## share one ASan runtime with the test executable reliably; the library's

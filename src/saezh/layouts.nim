@@ -131,7 +131,18 @@ proc `metadata=`*[A: TypedArray](a: var A, v: seq[(string, string)]) =
 
 proc isNull*[A: TypedArray](a: A, i: int): bool {.inline.} =
   ## True when element `i` is null; raises `IndexDefect` when out of range.
-  isNullAt(a.base, i)
+  ##
+  when A is PrimitiveArray or A is FixedSizeBinaryArray:
+    if i < 0 or i >= a.base.len:
+      checkIndex(a.base, i)
+      return
+    if a.base.buffers[0].len == 0:
+      false
+    else:
+      not getBit(a.base.buffers[0].dataPtr,
+        cast[int](uint(a.base.offset) + uint(i)))
+  else:
+    isNullAt(a.base, i)
 
 proc `$`*[A: TypedArray](a: A): string =
   ## Debug rendering of the underlying array.
