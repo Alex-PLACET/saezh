@@ -201,6 +201,38 @@ suite "primitive owning read views":
     expect IndexDefect:
       discard half.prefixTo(3)
 
+  ltest "values(n) validates once and matches value(i)":
+    var a = newPrimitiveArray[int32]([5'i32, 6, 7, 8])
+    let view = a.readView()
+    var got: seq[int32]
+    for v in view.values(3):
+      got.add v
+    check got == @[5'i32, 6, 7]
+    # n == 0 yields nothing; n == len yields everything
+    var none: seq[int32]
+    for v in view.values(0):
+      none.add v
+    check none.len == 0
+    var all: seq[int32]
+    for v in view.values(view.len):
+      all.add v
+    check all == @[5'i32, 6, 7, 8]
+    expect IndexDefect:
+      for v in view.values(-1):
+        discard v
+    expect IndexDefect:
+      for v in view.values(view.len + 1):
+        discard v
+    # works on a window too, and narrows further
+    var win = view.prefixTo(3)
+    var three: seq[int32]
+    for v in win.values(2):
+      three.add v
+    check three == @[5'i32, 6]
+    expect IndexDefect:
+      for v in win.values(4):
+        discard v
+
   ltest "prefixTo is zero copy and owns nothing":
     var a = newPrimitiveArray[int32](@[1'i32, 2, 3, 4, 5, 6, 7, 8])
     let view = a.readView()

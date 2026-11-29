@@ -112,9 +112,11 @@ proc optionalScan(a: PrimitiveArray[int32], n: int): int32 {.noinline.} =
 # read view transfers buffer ownership, outside timing.
 
 proc rawViewIndexed(view: PrimitiveReadView[int32], n: int): int32 {.noinline.} =
+  ## `n` validated once by `values(n)`, which then iterates a zero-copy window
+  ## so the loop bound and the accessor's bound are the same value.
   var acc = 0'i32
-  for i in 0 ..< n:
-    acc = acc xor view.value(i)
+  for v in view.values(n):
+    acc = acc xor v
   barrier()
   keep acc
   acc

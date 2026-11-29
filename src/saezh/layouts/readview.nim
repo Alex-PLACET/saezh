@@ -117,6 +117,29 @@ proc headerLen*[T: PrimitiveType](h: PrimitiveReadHeader[T]): int {.inline.} =
   ## Logical element count of a header obtained from `header`.
   h.length
 
+iterator values*[T: PrimitiveType](a: PrimitiveReadView[T], n: int): T =
+  ## Raw slot values of the first `n` elements, skipping the validity check.
+  ##
+  ## `n` is validated once here; the loop then iterates a zero-copy window
+  ## whose own length is `n`, so each access's bound is the loop's bound and
+  ## the compiler can vectorize. Raises `IndexDefect` when `n` is negative or
+  ## exceeds `a.len`.
+  ##
+  ## ```nim
+  ## for v in view.values(n):
+  ##   checksum = checksum xor v
+  ## ```
+  let window = a.prefixTo(n)
+  for i in 0 ..< window.len:
+    yield window.value(i)
+
+iterator values*[T: PrimitiveType](a: PrimitiveReadSlice[T], n: int): T =
+  ## Raw slot values of the first `n` elements of the window; see the
+  ## `PrimitiveReadView` overload.
+  let window = a.prefixTo(n)
+  for i in 0 ..< window.len:
+    yield window.value(i)
+
 proc len*[T: PrimitiveType](a: PrimitiveReadView[T]): int {.inline.} =
   ## Logical element count.
   a.header.length

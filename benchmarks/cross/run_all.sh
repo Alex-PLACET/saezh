@@ -133,7 +133,8 @@ run `CPU=18 bash benchmarks/cross/run_reads.sh --filter:raw-view` and
 `PrimitiveReadView` caches a stable read-only header; `view.header` is a
 24-byte value for hoisting, and `prefixTo(n)` gives a zero-copy window. When
 the loop bound is that header's length, each checked access vectorizes without
-disabling bounds checks. The checked
+disabling bounds checks. `view.values(n)` does this for a separately given
+bound. The checked
 Arrow reference is benchmark-local, not an Arrow API.
 
 ## Findings
