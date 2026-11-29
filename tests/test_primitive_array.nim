@@ -1,6 +1,6 @@
 ## Every `PrimitiveType` instantiation of `PrimitiveArray[T]`.
 
-import std/[unittest, options, sequtils]
+import std/[unittest, options, sequtils, assertions]
 import saezh
 import ./helpers
 
@@ -226,3 +226,60 @@ primitiveSuite TimestampNanoseconds
 primitiveSuite IntervalMonths
 primitiveSuite DaysTimeInterval
 primitiveSuite MonthDayNanoInterval
+
+template checkReadBoundaries(T: typedesc) =
+  block:
+    let samples = sampleValues(T)
+    var raw = newSeq[T](137)
+    var validity = newSeq[bool](raw.len)
+    for i in 0 ..< raw.len:
+      raw[i] = samples[i mod samples.len]
+      validity[i] = i mod 7 notin {0, 3}
+    let source = newPrimitiveArray[T](raw, validity)
+    for start in 0 .. 7:
+      for length in [0, 1, 7, 8, 9, 63, 64, 65, 129]:
+        var sliced = source
+        sliced.sliceInPlace(start, start + length)
+        var expected: seq[Option[T]]
+        for i in start ..< start + length:
+          expected.add(if validity[i]: some(raw[i]) else: none(T))
+        doAssert toSeq(sliced.items) == expected
+        doAssert toSeq(sliced.values) == raw[start ..< start + length]
+        doAssert toSeq(sliced.validity) == validity[start ..< start + length]
+        var expectedPairs: seq[(int, Option[T])]
+        for i, v in expected:
+          expectedPairs.add (i, v)
+        doAssert toSeq(sliced.pairs) == expectedPairs
+    when T isnot bool:
+      var bytes = newSeq[byte](raw.len * sizeof(T) + 1)
+      copyMem(addr bytes[1], addr raw[0], raw.len * sizeof(T))
+      var data = borrowedBuffer(addr bytes[1], bytes.len - 1)
+      var bitmap = packBits(validity)
+      var unaligned = newPrimitiveArray[T](move(data), raw.len, move(bitmap))
+      unaligned.sliceInPlace(5, raw.len)
+      doAssert toSeq(unaligned.values) == raw[5 .. ^1]
+      for i, v in unaligned.pairs:
+        doAssert unaligned.value(i) == raw[i + 5]
+        doAssert unaligned.isNull(i) == not validity[i + 5]
+        doAssert v == (if validity[i + 5]: some(raw[i + 5]) else: none(T))
+    let empty = default(PrimitiveArray[T])
+    doAssert toSeq(empty.items) == newSeq[Option[T]]()
+    doAssert toSeq(empty.values) == newSeq[T]()
+    doAssert toSeq(empty.validity) == newSeq[bool]()
+    doAssert toSeq(empty.pairs) == newSeq[(int, Option[T])]()
+
+suite "primitive read regressions":
+  ltest "bitmap boundaries, slices and unaligned payloads":
+    checkReadBoundaries(bool)
+    checkReadBoundaries(int32)
+    checkReadBoundaries(MonthDayNanoInterval)
+
+  ltest "invalid indices still raise":
+    let a = newPrimitiveArray[int32]([1'i32, 2])
+    for i in [-1, a.len, high(int)]:
+      expect IndexDefect:
+        discard a[i]
+      expect IndexDefect:
+        discard a.value(i)
+      expect IndexDefect:
+        discard a.isNull(i)

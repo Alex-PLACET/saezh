@@ -71,7 +71,7 @@ proc addOffsetChecked*[O: int32 | int64](base: O, delta: int): O =
     raise newException(ValueError, "offset overflow")
   O(b + d)
 
-proc checkIndex*(a: Array, i: int) =
+proc checkIndex*(a: Array, i: int) {.inline.} =
   ## Raises `IndexDefect` unless `0 <= i < a.len`.
   if i < 0 or i >= a.len:
     raise newException(IndexDefect, "index " & $i & " not in 0 ..< " & $a.len)
@@ -84,7 +84,7 @@ proc checkRange*(a: Array, start, count: int) =
 
 # --- generic helpers --------------------------------------------------------
 
-proc validityAt(a: Array, physical: int): bool =
+proc validityAt(a: Array, physical: int): bool {.inline.} =
   if a.buffers.len == 0 or a.buffers[0].len == 0:
     return true
   getBit(a.buffers[0].dataPtr, physical)
@@ -504,7 +504,7 @@ include saezh/ops/runend
 
 # --- dispatcher -------------------------------------------------------------
 
-proc isNullAt*(a: Array, i: int): bool =
+proc isNullAt*(a: Array, i: int): bool {.inline.} =
   ## Dispatches per kind; see the forward declaration for semantics.
   checkIndex(a, i)
   case a.dtype.kind

@@ -382,7 +382,10 @@ proc mapValueAt*(a: Array, i: int): Value =
   ## Builds a map `Value` from the entries struct range of element `i`.
   if not validityAt(a, a.offset + i):
     return nullValue()
-  let entries = a.children[0]
+  # Borrow, do not copy: `Array` is value-semantic, so `let entries =
+  # a.children[0]` deep-copies the whole child array on every element read,
+  # making a full sweep O(n^2).
+  let entries = addr a.children[0]
   let (lo, hi) = listOffsets(a, i)
   var keys: seq[Value]
   var vals: seq[Value]

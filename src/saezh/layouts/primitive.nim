@@ -11,15 +11,18 @@ proc primitiveValuesBuffer[T: PrimitiveType](values: openArray[T]): Buffer =
   else:
     toBuffer(values)
 
-proc rawValue[T: PrimitiveType](a: PrimitiveArray[T], physical: int): T =
+template rawPrimitiveValue(T: typedesc, data: pointer, physical: int): untyped =
   when T is bool:
-    T(getBit(a.base.buffers[1].dataPtr, physical))
-  elif T is DaysTimeInterval or T is MonthDayNanoInterval:
-    load[T](a.base.buffers[1], physical)
-  elif sizeof(T) <= 8:
-    load[T](a.base.buffers[1], physical)
+    T(getBit(data, physical))
   else:
-    load[T](a.base.buffers[1], physical)
+    block:
+      var v: T
+      # Construction validates the entire byte range; unsigned address
+      # arithmetic avoids redundant signed-overflow checks per element.
+      # copyMem also permits unaligned foreign buffers.
+      copyMem(addr v, cast[pointer](cast[uint](data) +
+        uint(physical) * uint(sizeof(T))), sizeof(T))
+      v
 
 proc storeRaw[T: PrimitiveType](a: var PrimitiveArray[T], physical: int, v: T) =
   a.base.buffers[1].ensureOwned()
@@ -104,28 +107,105 @@ proc value*[T: PrimitiveType](a: PrimitiveArray[T], i: int): T =
   ## Raw slot value ignoring validity; null slots yield unspecified data.
   ##
   ## Raises `IndexDefect` when out of range.
-  checkIndex(a.base, i)
-  a.rawValue(a.base.offset + i)
+  if i < 0 or i >= a.base.len:
+    checkIndex(a.base, i)
+    return
+  rawPrimitiveValue(T, a.base.buffers[1].dataPtr,
+    cast[int](uint(a.base.offset) + uint(i)))
+
+template value*[T: PrimitiveType](a: PrimitiveArray[T], i: int): T =
+  ## Raw slot value ignoring validity; raises `IndexDefect` out of range.
+  ##
+  ## Expand native bounds checks in the caller, avoiding a procedure's
+  ## goto-exception poll per slot. The int-constrained proc overload above
+  ## preserves first-class `value[T]` callbacks.
+  block:
+    let source = unsafeAddr(a.asArray)
+    let index = i
+    when T is bool:
+      var v: T
+      if index < 0 or index >= source[].length:
+        checkIndex(source[], index)
+      else:
+        v = rawPrimitiveValue(T, source[].buffers[1].dataPtr,
+          cast[int](uint(source[].offset) + uint(index)))
+      v
+    else:
+      # A byte-slot view provides native logical bounds without an aligned
+      # typed dereference. Taking its address reads no payload bytes.
+      type Slot = array[sizeof(T), byte]
+      {.push boundChecks: on.}
+      let data = source[].buffers[1].dataPtr
+      let slots = cast[ptr UncheckedArray[Slot]](data)
+      discard unsafeAddr slots.toOpenArray(
+        0, cast[int](uint(source[].length) - 1'u))[index]
+      {.pop.}
+      rawPrimitiveValue(T, data,
+        cast[int](uint(source[].offset) + uint(index)))
+
+iterator primitiveValidity(bitmap: pointer, start, length: int): bool =
+  # Read each bitmap byte once; never read past the final partial byte.
+  let bytes = cast[ptr UncheckedArray[byte]](bitmap)
+  var physical = uint(start)
+  var remaining = length
+  while remaining > 0:
+    let skip = int(physical and 7)
+    let count = min(8 - skip, remaining)
+    var bits = bytes[cast[int](physical shr 3)] shr skip
+    for bit in 0 ..< count:
+      yield (bits and 1) != 0
+      bits = bits shr 1
+    physical += uint(count)
+    remaining -= count
 
 iterator items*[T: PrimitiveType](a: PrimitiveArray[T]): Option[T] =
   ## Iterates elements as options, `none` for nulls.
-  for i in 0 ..< a.base.len:
-    yield a[i]
+  ## The array must not be mutated during iteration.
+  let length = a.base.len
+  if length > 0:
+    let data = a.base.buffers[1].dataPtr
+    let off = uint(a.base.offset)
+    if a.base.buffers[0].len == 0:
+      for i in 0 ..< length:
+        yield some(rawPrimitiveValue(T, data, cast[int](off + uint(i))))
+    else:
+      let bitmap = a.base.buffers[0].dataPtr
+      var physical = off
+      for valid in primitiveValidity(bitmap, a.base.offset, length):
+        if valid:
+          yield some(rawPrimitiveValue(T, data, cast[int](physical)))
+        else:
+          yield none(T)
+        inc physical
 
 iterator pairs*[T: PrimitiveType](a: PrimitiveArray[T]): (int, Option[T]) =
-  ## Iterates `(index, value)` pairs.
-  for i in 0 ..< a.base.len:
-    yield (i, a[i])
+  ## Iterates `(index, value)` pairs; do not mutate the array during iteration.
+  var i = 0
+  for v in a.items:
+    yield (i, v)
+    inc i
 
 iterator values*[T: PrimitiveType](a: PrimitiveArray[T]): T =
   ## Iterates raw slot values, skipping the validity check.
-  for i in 0 ..< a.base.len:
-    yield a.rawValue(a.base.offset + i)
+  ## The array must not be mutated during iteration.
+  let length = a.base.len
+  if length > 0:
+    let data = a.base.buffers[1].dataPtr
+    let off = uint(a.base.offset)
+    for i in 0 ..< length:
+      yield rawPrimitiveValue(T, data, cast[int](off + uint(i)))
 
 iterator validity*[T: PrimitiveType](a: PrimitiveArray[T]): bool =
   ## Iterates the validity bitmap as booleans (true = valid).
-  for i in 0 ..< a.base.len:
-    yield not isNullAt(a.base, i)
+  ## The array must not be mutated during iteration.
+  let length = a.base.len
+  if a.base.buffers.len == 0 or a.base.buffers[0].len == 0:
+    for i in 0 ..< length:
+      yield true
+  else:
+    let bitmap = a.base.buffers[0].dataPtr
+    for valid in primitiveValidity(bitmap, a.base.offset, length):
+      yield valid
 
 proc zeroNullValues*[T: PrimitiveType](a: var PrimitiveArray[T],
                                        fill = default(T)) =

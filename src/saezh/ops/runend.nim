@@ -6,7 +6,9 @@ proc runEndType*(a: Array): DataTypeKind =
 
 proc runEndAt*(a: Array, run: int): int64 =
   ## Exclusive end (cumulative length) of `run`, widened to int64.
-  let re = a.children[0]
+  # Borrow, not copy: see the note in mapValueAt. `runEndAt` is called from the
+  # binary search in `findRun`, so a copy here is paid log(n) times per element.
+  let re = addr a.children[0]
   case re.dtype.kind
   of dtInt16: int64(load[int16](re.buffers[1], re.offset + run))
   of dtInt32: int64(load[int32](re.buffers[1], re.offset + run))

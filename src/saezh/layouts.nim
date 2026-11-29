@@ -1,5 +1,6 @@
-## Typed array wrappers. Each is a one-field object over a type-erased `Array`;
-## all wrappers share this module so the private `base` field stays reachable.
+## Mutable typed wrappers are one-field objects over a type-erased `Array`.
+## Read-only primitive views also cache a stable payload header.
+## Layouts share this module so their private ownership fields stay reachable.
 
 import std/[options, strutils]
 import saezh/[types, buffer, bitmap, value, core, ops, array, cabi]
@@ -83,7 +84,7 @@ type
 
 # --- common API -------------------------------------------------------------
 
-proc asArray*[A: TypedArray](a: A): lent Array =
+proc asArray*[A: TypedArray](a: A): lent Array {.inline.} =
   ## Borrowed view of the underlying type-erased array; no copy is made.
   a.base
 
@@ -92,7 +93,7 @@ proc toArray*[A: TypedArray](a: sink A): Array =
   ## copied.
   result = move(a.base)
 
-proc len*[A: TypedArray](a: A): int =
+proc len*[A: TypedArray](a: A): int {.inline.} =
   ## Logical element count.
   a.base.len
 
@@ -128,7 +129,7 @@ proc `metadata=`*[A: TypedArray](a: var A, v: seq[(string, string)]) =
   ## Replaces the field metadata wholesale.
   a.base.metadata = v
 
-proc isNull*[A: TypedArray](a: A, i: int): bool =
+proc isNull*[A: TypedArray](a: A, i: int): bool {.inline.} =
   ## True when element `i` is null; raises `IndexDefect` when out of range.
   isNullAt(a.base, i)
 
@@ -295,6 +296,7 @@ proc `==`*(a, b: RunEndEncodedArray): bool =
   equalArrays(a.base, b.base)
 
 include saezh/layouts/primitive
+include saezh/layouts/readview
 include saezh/layouts/null
 include saezh/layouts/varbinary
 include saezh/layouts/views
