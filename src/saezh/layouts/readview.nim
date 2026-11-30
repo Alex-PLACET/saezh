@@ -96,10 +96,6 @@ proc toArray*[T: PrimitiveType](a: sink PrimitiveReadView[T]): Array =
   ## Moves ownership back to a type-erased array, without copying buffers.
   result = move(a.owner)
 
-proc headerLen*[T: PrimitiveType](h: PrimitiveReadHeader[T]): int {.inline.} =
-  ## Logical element count of a header obtained from `header`.
-  h.length
-
 iterator rawValues*[T: PrimitiveType](a: PrimitiveReadView[T], n: int): T =
   ## Raw slot values of the first `n` elements, skipping the validity check.
   ##

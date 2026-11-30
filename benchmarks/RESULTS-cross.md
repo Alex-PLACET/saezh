@@ -139,15 +139,24 @@ full-length loop is an explicit additional case, not a replacement.
 
 | Indexed workload | saezh ns/slot | Arrow ns/slot | Bounds contract |
 |---|---:|---:|---|
-| Mutable `value(i)`, separate `n` | 1.91–1.97 | 0.28–0.29 | Both checked; C++ benchmark-local reference |
+| Mutable `value(i)`, separate `n` | 0.85 | 0.71 (checked ref.) | Both checked; the 0.28 Arrow column is its *unchecked* `Value(i)` |
 | Mutable `rawValues(n)` | **0.28–0.32** | 0.28–0.30 | saezh checked; Arrow unchecked |
 | Mutable `values` iterator | **0.28–0.29** | 0.29–0.30 | saezh checked; Arrow unchecked |
 | `view.values(n)`, separate `n` | **0.28–0.31** | 0.28–0.29 | saezh checked; Arrow unchecked |
 | Owning view, own length | **0.28–0.31** | 0.28–0.29 | saezh checked; Arrow unchecked |
 | `prefixTo(n)` window, own length | **0.28–0.29** | 0.28–0.29 | saezh checked; Arrow unchecked |
 
-Every read path now reaches parity with unchecked Arrow while bounds and
-null-unchecked access semantics stay as they were. `prefixTo` is zero-copy.
+Every bulk read path reaches parity with unchecked Arrow while bounds stay on,
+and `prefixTo` is zero-copy.
+
+The one exception is `a.value(i)` in a loop over a separately supplied `n`:
+0.85 ns/slot. That is **1.20x** Arrow's bounds-checked reference (0.71), not
+1.20x its unchecked 0.28 — the unchecked column is a different contract.
+Each call checks `i` against `a.len`, an independent comparison the compiler
+must keep; it cannot hoist it into the loop bound because it does not know
+`n <= a.len`. Writing `for i in 0 ..< a.len` already reaches 0.53, and
+`a.rawValues(n)` (which validates `n` once) reaches 0.32. So the gap is the
+price of not hoisting the bound, not of the accessor itself.
 
 **Mutable arrays need no new type.** `a.readHeader` computes the same 24-byte
 pointer+length on demand and never stores it, so there is nothing to

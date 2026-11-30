@@ -93,8 +93,8 @@ proc newPrimitiveArray*[T: PrimitiveType](data: sink Buffer, length: int,
 
 # --- read header ------------------------------------------------------------
 
-proc readHeader*[T: PrimitiveType](a: PrimitiveArray[T]):
-    PrimitiveReadHeader[T] {.inline.} =
+template readHeader*[T: PrimitiveType](a: PrimitiveArray[T]):
+    PrimitiveReadHeader[T] =
   ## Snapshot of the payload pointer and length for repeated raw reads.
   ##
   ## **Computed on demand and never stored**, so it cannot go stale: any
