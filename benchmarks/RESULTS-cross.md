@@ -139,73 +139,45 @@ full-length loop is an explicit additional case, not a replacement.
 
 | Indexed workload | saezh ns/slot | Arrow ns/slot | Bounds contract |
 |---|---:|---:|---|
-| Mutable `value(i)`, separate `n` | 0.85 | 0.71 (checked ref.) | Both checked; the 0.28 Arrow column is its *unchecked* `Value(i)` |
-| Mutable `value(i, n)`, separate `n` | **0.54** | 0.71 (checked ref.) | saezh checked against `n`, clamped to `a.len` |
-| Mutable `rawValues(n)` | **0.28–0.32** | 0.28–0.30 | saezh checked; Arrow unchecked |
-| Mutable `values` iterator | **0.28–0.29** | 0.29–0.30 | saezh checked; Arrow unchecked |
-| `view.values(n)`, separate `n` | **0.28–0.31** | 0.28–0.29 | saezh checked; Arrow unchecked |
-| Owning view, own length | **0.28–0.31** | 0.28–0.29 | saezh checked; Arrow unchecked |
-| `prefixTo(n)` window, own length | **0.28–0.29** | 0.28–0.29 | saezh checked; Arrow unchecked |
+| Mutable `value(i)`, separate `n` | 0.85 | 0.71 (checked ref.) | Both checked; the 0.12/0.28 Arrow columns are its *unchecked* `Value(i)` |
+| Mutable `value(i, n)`, separate `n` | **0.51** | 0.71 (checked ref.) | saezh checked against `n`, verified against `a.len` |
+| Mutable `rawValues(n)` | **0.14** | 0.12 | saezh checked; Arrow unchecked |
+| Mutable `values` iterator | 0.12 | 0.12 | saezh checked; Arrow unchecked |
+| `view.value(i)`, separate `n` | 0.66 | 0.12 | saezh checked; Arrow unchecked |
+| `view.value(i, n)`, separate `n` | **0.12** | 0.71 (checked ref.) | saezh checked against `n`; folds into the loop |
+| View, own length / `rawValues(n)` | 0.12 | 0.12 | saezh checked; Arrow unchecked |
+| `prefixTo(n)` window | 0.12 | 0.12 | saezh checked; Arrow unchecked |
 
-Every bulk read path reaches parity with unchecked Arrow while bounds stay on,
-and `prefixTo` is zero-copy.
+Every bulk read path now matches or beats unchecked Arrow while the check
+stays on, and `prefixTo` is zero-copy.
 
-`a.value(i)` over a separately supplied `n` is 0.85 ns/slot: **1.20x** Arrow's
-bounds-checked reference (0.71), not 1.20x its unchecked 0.28 — the unchecked
-column is a different contract. Each call checks `i` against `a.len`, an
-independent comparison the compiler must keep, because it cannot know
-`n <= a.len`.
-
-Pass the same bound explicitly to remove that ceiling without removing the
-check:
+**Why `value(i)` alone is slower, and what fixes it.** `value(i)` checks `i`
+against `a.len`. The compiler cannot fold that into a loop over a separate `n`,
+because nothing tells it `n <= a.len`. Passing the same bound explicitly makes
+the accessor's limit the loop's own value:
 
 ```nim
 for i in 0 ..< n:
-  checksum = checksum xor a.value(i, n)   # 0.54 ns/slot
+  checksum = checksum xor a.value(i, n)     # 0.85 -> 0.51
+for i in 0 ..< n:
+  checksum = checksum xor view.value(i, n)  # 0.66 -> 0.12
 ```
 
-`bound` selects the tighter limit to check against and is clamped to the
-array's own length, so a bound wider than the array cannot escape it, and a
-tighter bound is honoured. Out-of-range still raises. This is 1.31x **faster**
-than Arrow's bounds-checked reference while remaining checked.
+`bound` must not exceed the length (`IndexDefect` otherwise), so an oversized
+bound cannot read past the data, a tighter bound is honoured, and an
+out-of-range index still raises. The mutable form is 1.39x **faster** than
+Arrow's bounds-checked reference; the view form, whose bound is a cached field
+rather than a re-read length, is 5.9x faster and matches Arrow's *unchecked*
+access while remaining checked.
 
-From one run, all still checked:
+Two implementation details were required, both found by reading the emitted
+assembly rather than the source:
 
-| Call | ns/slot |
-|---|---:|
-| `for i in 0 ..< n: a.value(i)` | 0.85 |
-| `for i in 0 ..< a.len: a.value(i)` | 0.51 |
-| `for i in 0 ..< n: a.value(i, n)` | **0.54** |
-| `for v in a.rawValues(n)` | 0.14 |
-
-`rawValues` remains the fastest for a whole-range sweep because it also skips
-the validity-unaware accessor's per-element check entirely, having validated
-`n` once.
-
-**Mutable arrays need no new type.** `a.readHeader` computes the same 24-byte
-pointer+length on demand and never stores it, so there is nothing to
-invalidate: a mutation, append or resize simply means the next `readHeader`
-sees the new buffer. `a.rawValues(n)` validates `n` once and then walks the
-array's own header, with no per-element check (1.9 -> 0.3 ns). The existing
-`a.values` iterator was already at 0.29.
-
-Four distinct costs were removed across these paths:
-
-1. **Per-element wrapper materialization.** Binding a `PrimitiveArray` or
-   `PrimitiveReadView` element-wise copies its 184-byte owned `Array` — Nim
-   emits `nimZeroMem` plus a struct assignment even under `{.cursor.}` inside
-   an inlined template. The 24-byte header makes binding free. (12 -> 1.3 ns)
-2. **The error channel.** `value`/`readAt` as procs carried `if (nimErr_)` per
-   element and blocked vectorization; as templates the bounds raise belongs to
-   the caller. (1.3 -> 0.20 ns)
-3. **An unprovable separate bound.** A loop over `n` checking against
-   `view.len` keeps a real per-element comparison and stays scalar
-   (1.16 ns). Validating `n` once, then iterating a range whose own length is
-   `n`, makes both bounds one value. (1.16 -> 0.28 ns)
-4. **A guard is not a proof.** `if n <= view.len` before the loop measured
-   *worse* (1.68 ns): the accessor still compares against `view.len`, not `n`.
-
-`prefixTo` is also available on a window, so narrowing is idempotent.
+- `makeReadHeader` had to become a template. As a proc it copied the 184-byte
+  `Array` into its parameter on every call.
+- The zero-copy window's header must be addressed **in place**
+  (`unsafeAddr(operand.header)`). Copying it into a local `let` defeated the
+  loop-bound fold and cost 0.12 -> 0.66.
 
 ### Earlier validity-aware and native scan measurements
 

@@ -141,9 +141,10 @@ template value*[T: PrimitiveType](a: PrimitiveArray[T], i: int,
                                    bound: int = -1): T =
   ## Raw slot value ignoring validity; raises `IndexDefect` out of range.
   ##
-  ## The check is always performed; `bound` only selects the tighter limit to
-  ## check against, so a loop over a known `n` can pass `n` and let the
-  ## compiler fold the comparison into the loop. Omit it to check against
+  ## The check is always performed; `bound` selects the limit to check against,
+  ## which must not exceed `a.len` (`IndexDefect` otherwise). Passing the `n`
+  ## of a loop over `0 ..< n` makes the accessor's bound the same value as the
+  ## loop's, so the comparison folds into the loop. Omit it to check against
   ## `a.len`.
   ##
   ## A template, so the native bounds check expands in the caller rather than
@@ -152,7 +153,13 @@ template value*[T: PrimitiveType](a: PrimitiveArray[T], i: int,
   block:
     let source = unsafeAddr(a.asArray)
     let index = i
-    let limit = (if bound >= 0: min(bound, source[].length) else: source[].length)
+    let limit =
+      if bound < 0:
+        source[].length
+      elif bound <= source[].length:
+        bound                      # caller's bound, verified against the array
+      else:
+        raise newException(IndexDefect, "bound out of bounds")
     when T is bool:
       var v: T
       if index < 0 or index >= limit:

@@ -135,10 +135,14 @@ proc `==`*[T: PrimitiveType](a, b: PrimitiveReadView[T]): bool =
 # caller's own header, so the length read for the check is a field of the value
 # the loop iterates.
 template rawAt(T: typedesc[PrimitiveType], headerExpr: untyped,
-               index: int): untyped =
+               index: int, limit = -1): untyped =
   ## `headerExpr` is expanded **once**; it may be a header value, a pointer, or
   ## a call returning either. No error channel is introduced, so the bounds
   ## raise stays the caller's and hot loops remain vectorizable.
+  ##
+  ## `limit` selects the bound to check against. Callers must pass a value
+  ## they have already verified against the header's length (see `value` with
+  ## a `bound`, and `prefixTo`); the check still runs every call.
   let bound = headerExpr
   when bound is ptr PrimitiveReadHeader[T]:
     template hlen: int = bound[].length
@@ -148,8 +152,10 @@ template rawAt(T: typedesc[PrimitiveType], headerExpr: untyped,
     template hlen: int = bound.length
     template hdata: pointer = bound.data
     template hoff: int = (when T is bool: bound.bitOffset else: 0)
+  # Branch-free: for `limit < 0` the comparison falls back to `hlen`.
+  let checked = (if limit >= 0: limit else: hlen)
   when T is bool:
-    if index < 0 or index >= hlen:
+    if index < 0 or index >= checked:
       raise newException(IndexDefect, "index out of bounds")
     T(getBit(hdata, cast[int](uint(hoff) + uint(index))))
   else:
@@ -157,37 +163,64 @@ template rawAt(T: typedesc[PrimitiveType], headerExpr: untyped,
     let slots = cast[ptr UncheckedArray[ElementSlot]](hdata)
     {.push boundChecks: on.}
     let selected = unsafeAddr slots.toOpenArray(
-      0, cast[int](uint(hlen) - 1'u))[index]
+      0, cast[int](uint(checked) - 1'u))[index]
     {.pop.}
     var v: T
     copyMem(addr v, selected, sizeof(T))
     v
 
-template readAt*[T: PrimitiveType](h: PrimitiveReadHeader[T], i: int): T =
+template readAt*[T: PrimitiveType](h: PrimitiveReadHeader[T], i: int,
+                                   bound: int = -1): T =
   ## Raw slot `i` through a header value obtained from `header`. A template, so
-  ## it adds no error channel and hot loops stay vectorizable.
-  rawAt(T, h, i)
+  ## it adds no error channel and hot loops stay vectorizable. `bound` selects
+  ## the limit to check against; it must not exceed the header's length.
+  rawAt(T, h, i, bound)
 
 template readAt*[T: PrimitiveType](header: ptr PrimitiveReadHeader[T],
-                                   i: int): T =
+                                   i: int, bound: int = -1): T =
   ## Pointer form of `readAt`; prefer the value form in hot loops.
-  rawAt(T, header, i)
+  rawAt(T, header, i, bound)
 
-template value*[T: PrimitiveType](a: PrimitiveReadView[T], i: int): T =
+template value*[T: PrimitiveType](a: PrimitiveReadView[T], i: int,
+                                   bound: int = -1): T =
   ## Raw slot value ignoring validity; null slots yield unspecified data.
   ## Raises `IndexDefect` out of range, even with `--boundChecks:off`.
   ##
+  ## The check always runs; `bound` selects the limit to check against, which
+  ## must not exceed the view's length (otherwise `IndexDefect`). Passing the
+  ## `n` of a loop over `0 ..< n` makes the accessor's bound the same value as
+  ## the loop's, so the comparison folds into the loop and the sweep
+  ## vectorizes.
+  ##
   ## Takes the cached header by value (24 bytes), so this does not copy the
   ## owned `Array`. For a whole-range sweep, hoist `view.header` or use
-  ## `prefixTo(n)` / `values`.
+  ## `prefixTo(n)` / `rawValues(n)`.
   block:
-    let index = i
-    readAt(header(a), index)
+    let index = i            # evaluated before the receiver, as documented
+    let h = header(a)
+    let limit =
+      if bound < 0:
+        h.length
+      elif bound <= h.length:
+        bound                      # caller's tighter bound, already verified
+      else:
+        raise newException(IndexDefect, "bound out of bounds")
+    rawAt(T, unsafeAddr(h), index, limit)
 
-template value*[T: PrimitiveType](a: PrimitiveReadSlice[T], i: int): T =
-  ## Raw slot value of the window; same bounds and unaligned-load rules as
-  ## `PrimitiveReadView.value`. Zero-copy: binds only a pointer and a length.
+template value*[T: PrimitiveType](a: PrimitiveReadSlice[T], i: int,
+                                   bound: int = -1): T =
+  ## Raw slot value of the window; same bounds, limit and unaligned-load rules
+  ## as `PrimitiveReadView.value`. Zero-copy: binds only a pointer and a length.
   block:
     let index = i
     let operand {.cursor.} = a
-    rawAt(T, unsafeAddr(operand.header), index)
+    let limit =
+      if bound < 0:
+        operand.header.length
+      elif bound <= operand.header.length:
+        bound
+      else:
+        raise newException(IndexDefect, "bound out of bounds")
+    # Address the window's field in place: copying it into a local defeats the
+    # loop-bound fold for the zero-copy window form.
+    rawAt(T, unsafeAddr(operand.header), index, limit)

@@ -243,13 +243,16 @@ suite "primitive owning read views":
       try: discard a.value(i, 4)
       except IndexDefect: caught = true
       check caught
-    # a bound wider than the array cannot escape the array's own length
+    # a bound wider than the array is rejected outright
+    var caughtWide = false
+    try: discard a.value(0, 100)
+    except IndexDefect: caughtWide = true
+    check caughtWide
     for i in [4, 5, 99]:
       var caught = false
       try: discard a.value(i, 100)
       except IndexDefect: caught = true
       check caught
-    check a.value(3, 100) == 40'i32
     # a tighter bound is honoured too
     var caught = false
     try: discard a.value(2, 2)
@@ -302,6 +305,35 @@ suite "primitive owning read views":
     for v in bits.rawValues(3):
       flags.add v
     check flags == @[true, false, true]
+
+  ltest "view value(i, bound) folds the bound but still checks":
+    var a = newPrimitiveArray[int32]([10'i32, 20, 30, 40])
+    let view = a.readView()
+    check view.value(2, 4) == 30'i32
+    for i in [-1, 4, 99]:
+      var caught = false
+      try: discard view.value(i, 4)
+      except IndexDefect: caught = true
+      check caught
+    var wide = false
+    try: discard view.value(0, 100)
+    except IndexDefect: wide = true
+    check wide
+    # tighter than the view is honoured
+    var tight = false
+    try: discard view.value(2, 2)
+    except IndexDefect: tight = true
+    check tight
+    # windows and bools
+    var w = view.prefixTo(3)
+    check w.value(1, 3) == 20'i32
+    var wOver = false
+    try: discard w.value(0, 4)
+    except IndexDefect: wOver = true
+    check wOver
+    var bits = newPrimitiveArray[bool]([true, false, true, true]).readView()
+    check bits.value(2, 4) == true
+    check bits.value(0) == true
 
   ltest "prefixTo is zero copy and owns nothing":
     var a = newPrimitiveArray[int32](@[1'i32, 2, 3, 4, 5, 6, 7, 8])

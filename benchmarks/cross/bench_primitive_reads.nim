@@ -42,7 +42,7 @@ const
   Modes = ["raw-indexed", "checked-indexed", "optional-indexed",
            "raw-scan", "optional-scan", "raw-view-indexed",
            "raw-view-full", "raw-view-prefix", "raw-mutable-scan",
-           "raw-indexed-bound",
+           "raw-indexed-bound", "raw-view-bound",
            "raw-indexed-checked"]
   # XOR of the read int32s; row 0 = offset 0, row 1 = offset 5. Raw paths
   # include the payload of null slots (it is always written); checked and
@@ -144,6 +144,17 @@ proc rawViewFull(view: PrimitiveReadView[int32], n: int): int32 {.noinline.} =
   keep acc
   acc
 
+proc rawViewBound(view: PrimitiveReadView[int32], n: int): int32 {.noinline.} =
+  ## Separate `n`, but the accessor is told the same bound, so its check folds
+  ## into the loop count; it still raises for an out-of-range index.
+  var acc = 0'i32
+  if n >= 0 and n <= view.len:
+    for i in 0 ..< n:
+      acc = acc xor view.value(i, n)
+  barrier()
+  keep acc
+  acc
+
 proc rawViewPrefix(view: PrimitiveReadSlice[int32], n: int): int32 {.noinline.} =
   ## `view` is already narrowed to the timed range (`prefixTo`), so the
   ## accessor's own bound is the loop bound; `n` is accepted for the shared
@@ -177,6 +188,7 @@ proc runScan(mode: string, a: PrimitiveArray[int32],
   of "raw-indexed-bound": rawIndexedBound(a, n)
   of "raw-view-indexed": rawViewIndexed(view, n)
   of "raw-view-full": rawViewFull(view, n)
+  of "raw-view-bound": rawViewBound(view, n)
   of "raw-view-prefix": rawViewPrefix(view.prefixTo(n), n)
   of "raw-mutable-scan": rawMutableScan(a, n)
   of "raw-indexed-checked": rawIndexed(a, n)
@@ -197,7 +209,7 @@ proc expectedSum(mode: string, oi, di: int): uint32 =
   case mode
   of "raw-indexed", "raw-scan", "raw-view-indexed", "raw-view-full",
      "raw-view-prefix", "raw-mutable-scan", "raw-indexed-bound",
-     "raw-indexed-checked":
+     "raw-view-bound", "raw-indexed-checked":
     RawSum[oi]
   else:
     CheckedSum[oi][di]
@@ -258,6 +270,7 @@ proc main() =
       timeCase(off, d, "raw-view-indexed", rawViewIndexed, gView)
       timeCase(off, d, "raw-view-full", rawViewFull, gView)
       timeCase(off, d, "raw-view-prefix", rawViewPrefix, gPrefix)
+      timeCase(off, d, "raw-view-bound", rawViewBound, gView)
       timeCase(off, d, "raw-mutable-scan", rawMutableScan, gArr)
       timeCase(off, d, "raw-indexed-bound", rawIndexedBound, gArr)
       timeCase(off, d, "raw-indexed-checked", rawIndexed, gArr)
