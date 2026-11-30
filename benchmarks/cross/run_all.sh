@@ -11,6 +11,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 OUT="$ROOT/build/bench/cross"
 # A --quick run is a smoke test: write it beside the report, never over it.
 if [[ " $* " == *" --quick "* ]]; then
@@ -21,13 +23,9 @@ fi
 mkdir -p "$OUT"
 
 ARGS=("$@")
-ARROW_CPP="${ARROW_CPP:-/home/alexisp/Documents/Dev2/arrow/cpp}"
-SPARROW="${SPARROW:-/home/alexisp/Documents/Dev2/quantstack/sparrow}"
-SPARROW_LIB="${SPARROW_LIB:-$SPARROW/build/Clang 22.1.8 x86_64-pc-linux-gnu/Release/bin/Release}"
 
 # Each driver writes its own Markdown; keep them separate for the merge.
-ARROW_CPP="$ARROW_CPP" SPARROW="$SPARROW" SPARROW_LIB="$SPARROW_LIB" \
-  bash "$ROOT/benchmarks/cross/run_cpp.sh" "${ARGS[@]}"
+bash "$ROOT/benchmarks/cross/run_cpp.sh" "${ARGS[@]}"
 
 echo "building bench_cross..." >&2
 nim c -d:release --hints:off --path:"$ROOT/src" --path:"$ROOT/benchmarks" \

@@ -1,7 +1,7 @@
 ## Public type-erased Array API, built on the ops dispatcher.
 
 import std/[strutils]
-import saezh/[types, buffer, bitmap, value, core, ops]
+import saezh/[value, core, ops]
 
 export core
 
@@ -118,15 +118,7 @@ proc `[]`*(a: Array, s: HSlice[int, int]): Array =
   result = a
   result.offset = a.offset + start
   result.length = count
-  result.nullCount = if a.dtype.kind in {dtNull}:
-    count
-  elif a.dtype.kind in {dtSparseUnion, dtDenseUnion, dtRunEndEncoded}:
-    0
-  else:
-    if a.buffers.len > 0 and a.buffers[0].len > 0:
-      countClearBits(a.buffers[0].dataPtr, a.offset + start, count)
-    else:
-      0
+  result.nullCount = computeNullCount(result)
 
 proc sliceInPlace*(a: var Array, start, stop: int) =
   ## Half-open in-place slice `[start, stop)`: adjusts offset/length/nullCount
@@ -136,14 +128,6 @@ proc sliceInPlace*(a: var Array, start, stop: int) =
     raise newException(IndexDefect,
       "index " & $stop & " not in 0 ..< " & $(a.len + 1))
   let count = stop - start
-  a.nullCount = if a.dtype.kind == dtNull:
-    count
-  elif a.dtype.kind in {dtSparseUnion, dtDenseUnion, dtRunEndEncoded}:
-    0
-  else:
-    if a.buffers.len > 0 and a.buffers[0].len > 0:
-      countClearBits(a.buffers[0].dataPtr, a.offset + start, count)
-    else:
-      0
   a.offset = a.offset + start
   a.length = count
+  a.nullCount = computeNullCount(a)

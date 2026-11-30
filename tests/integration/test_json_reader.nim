@@ -3,14 +3,6 @@ import saezh
 import saezh/integration/[json_reader, compare]
 import ../helpers
 
-const jsonDir = currentSourcePath.parentDir / "jsons"
-
-proc jsonPaths(): seq[string] =
-  for kind, path in walkDir(jsonDir):
-    if kind == pcFile and path.endsWith(".json"):
-      result.add path
-  result.sort()
-
 suite "integration JSON reader":
   ltest "every file parses, round-trips and diffs cleanly":
     let paths = jsonPaths()
@@ -31,7 +23,7 @@ suite "integration JSON reader":
         check arrayDiff("Batch " & $i, imported, batch) == ""
 
   ltest "primitive.json targeted values":
-    let j = readJsonFile(jsonDir / "primitive.json")
+    let j = readJsonFile(jsonDir() / "primitive.json")
     let batch = readJsonBatch(j, 0)
     let names = batch.children.mapIt(it.name)
     let int64Idx = names.find("int64_nullable")
@@ -55,7 +47,7 @@ suite "integration JSON reader":
       check ucol[3].bytesVal == ujson["DATA"][3].getStr
 
   ltest "decimal256 76-digit value":
-    let j = readJsonFile(jsonDir / "decimal256.json")
+    let j = readJsonFile(jsonDir() / "decimal256.json")
     let batch = readJsonBatch(j, 0)
     var found = false
     for i in 0 ..< batch.children.len:
@@ -70,7 +62,7 @@ suite "integration JSON reader":
     check found
 
   ltest "views inline vs out-of-line":
-    let j = readJsonFile(jsonDir / "binary_view.json")
+    let j = readJsonFile(jsonDir() / "binary_view.json")
     let batch = readJsonBatch(j, 1)
     let bv = batch.children[0]
     check bv.kind == dtBinaryView
@@ -81,7 +73,7 @@ suite "integration JSON reader":
     check sv[0].bytesVal == "gfill3b"
 
   ltest "run_end_encoded length shorter than run end":
-    let j = readJsonFile(jsonDir / "run_end_encoded.json")
+    let j = readJsonFile(jsonDir() / "run_end_encoded.json")
     let batch = readJsonBatch(j, 1)
     let ree = batch.children[0]
     check ree.kind == dtRunEndEncoded
@@ -91,21 +83,21 @@ suite "integration JSON reader":
       check ree[i] == first
 
   ltest "nested dictionaries":
-    let j = readJsonFile(jsonDir / "dictionary-nested.json")
+    let j = readJsonFile(jsonDir() / "dictionary-nested.json")
     let batch = readJsonBatch(j, 0)
     check batch.children.len == 2
     for c in batch.children:
       check c.isDictionary
 
   ltest "duplicate field names":
-    let j = readJsonFile(jsonDir / "duplicate_fieldnames.json")
+    let j = readJsonFile(jsonDir() / "duplicate_fieldnames.json")
     let batch = readJsonBatch(j, 0)
     check batch.children.len == 3
     check batch.children[0].name == "ints"
     check batch.children[1].name == "ints"
 
   ltest "non-canonical map names preserved":
-    let j = readJsonFile(jsonDir / "non_canonical_map.json")
+    let j = readJsonFile(jsonDir() / "non_canonical_map.json")
     let schema = readJsonSchema(j)
     check schema.children[0].name == "map_other_names"
     check schema.children[0].children[0].name == "some_entries"
@@ -113,14 +105,14 @@ suite "integration JSON reader":
     check schema.children[0].children[0].children[1].name == "some_value"
 
   ltest "no batches":
-    let j = readJsonFile(jsonDir / "primitive_no_batches.json")
+    let j = readJsonFile(jsonDir() / "primitive_no_batches.json")
     check batchCount(j) == 0
     let schema = readJsonSchema(j)
     check schema.children.len == 30
 
   ltest "missing file raises IOError":
     expect IOError:
-      discard readJsonFile(jsonDir / "does-not-exist.json")
+      discard readJsonFile(jsonDir() / "does-not-exist.json")
 
   ltest "unknown type name raises ValueError":
     var j = parseJson("""{"schema": {"fields": [{"name": "x",
@@ -130,6 +122,6 @@ suite "integration JSON reader":
       discard readJsonSchema(j)
 
   ltest "batch index out of range raises IndexDefect":
-    let j = readJsonFile(jsonDir / "primitive.json")
+    let j = readJsonFile(jsonDir() / "primitive.json")
     expect IndexDefect:
       discard readJsonBatch(j, 99)

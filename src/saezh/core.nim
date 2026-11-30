@@ -18,6 +18,10 @@ type
     children*: seq[Array]
     dict*: seq[Array]
 
+const
+  extensionNameKey = "ARROW:extension:name"
+  extensionMetadataKey = "ARROW:extension:metadata"
+
 # --- accessors --------------------------------------------------------------
 
 proc dataType*(a: Array): DataType {.inline.} =
@@ -79,7 +83,7 @@ proc dictionary*(a: Array): lent Array {.inline.} =
 proc extensionName*(a: Array): string =
   ## `ARROW:extension:name` metadata value, or `""` when unset.
   for (k, v) in a.metadata:
-    if k == "ARROW:extension:name":
+    if k == extensionNameKey:
       return v
   ""
 
@@ -87,21 +91,22 @@ proc setExtension*(a: var Array, name: string, extMetadata = "") =
   ## Sets the extension name and metadata, replacing any previous ones.
   var m: seq[(string, string)]
   for pair in a.metadata:
-    if pair[0] != "ARROW:extension:name" and pair[0] != "ARROW:extension:metadata":
+    if pair[0] != extensionNameKey and pair[0] != extensionMetadataKey:
       m.add pair
-  m.add ("ARROW:extension:name", name)
-  m.add ("ARROW:extension:metadata", extMetadata)
+  m.add (extensionNameKey, name)
+  m.add (extensionMetadataKey, extMetadata)
   a.metadata = m
 
 # --- kind predicates --------------------------------------------------------
 
 # --- null count -------------------------------------------------------------
 
-proc computeNullCount(a: Array): int =
+proc computeNullCount*(a: Array): int =
+  ## Nulls in `a`'s current `offset`/`length` window.
   case a.dtype.kind
   of dtNull:
     a.length
-  of dtSparseUnion, dtDenseUnion, dtRunEndEncoded:
+  of unionKinds, dtRunEndEncoded:
     0
   else:
     if a.buffers.len == 0 or a.buffers[0].len == 0:
@@ -117,77 +122,38 @@ proc validateBuffers(dtype: DataType, length, offset: int,
   let size = offset + length
   template fail(reason: string) =
     raise newException(ValueError,
-      "invalid " & format(dtype) & " array: " & reason)
-  template needBuffers(n: int) =
-    if buffers.len != n:
-      fail("expected " & $n & " buffers, got " & $buffers.len)
+      "invalid " & format(dtype) & " array: " & reason)  # LCOV_EXCL_LINE validator error-message line
   template minBytes(idx, n: int) =
     if buffers[idx].len < n:
       fail("buffer " & $idx & " too small")
   template requireChildCount(n: int) =
     if children.len != n:
       fail("expected " & $n & " children, got " & $children.len)
+  const fixedWidthKinds = primitiveKinds - {dtBool}
   let k = dtype.kind
   if hasDict:
     if not isIntegerKind(k):
       fail("dictionary encoding requires an integer index type")
+  let problem = bufferCountError(k, buffers.len)
+  if problem.len > 0:
+    fail(problem)
   case k
   of dtNull:
-    needBuffers(0)
     requireChildCount(0)
   of dtBool:
-    needBuffers(2)
-    minBytes(1, (size + 7) shr 3)
+    minBytes(1, bytesForBits(size))
     requireChildCount(0)
-  of dtUInt8, dtInt8:
-    needBuffers(2)
-    minBytes(1, size)
-    requireChildCount(0)
-  of dtUInt16, dtInt16, dtFloat16:
-    needBuffers(2)
-    minBytes(1, size * 2)
-    requireChildCount(0)
-  of dtUInt32, dtInt32, dtFloat32, dtDateDays, dtTimeSeconds,
-     dtTimeMilliseconds, dtIntervalMonths, dtDecimal32:
-    needBuffers(2)
-    minBytes(1, size * 4)
-    requireChildCount(0)
-  of dtUInt64, dtInt64, dtFloat64, dtDateMilliseconds, dtTimestampSeconds,
-     dtTimestampMilliseconds, dtTimestampMicroseconds, dtTimestampNanoseconds,
-     dtDurationSeconds, dtDurationMilliseconds, dtDurationMicroseconds,
-     dtDurationNanoseconds, dtTimeMicroseconds, dtTimeNanoseconds,
-     dtIntervalDaysTime, dtDecimal64:
-    needBuffers(2)
-    minBytes(1, size * 8)
-    requireChildCount(0)
-  of dtIntervalMonthDayNanoseconds, dtDecimal128:
-    needBuffers(2)
-    minBytes(1, size * 16)
-    requireChildCount(0)
-  of dtDecimal256:
-    needBuffers(2)
-    minBytes(1, size * 32)
-    requireChildCount(0)
-  of dtFixedSizeBinary:
-    needBuffers(2)
+  of fixedWidthKinds:
     minBytes(1, size * byteWidth(dtype))
     requireChildCount(0)
-  of dtString, dtBinary:
-    needBuffers(3)
-    minBytes(1, (size + 1) * 4)
+  of varBinaryKinds:
+    minBytes(1, (size + 1) * offsetWidth(k))
     requireChildCount(0)
-  of dtLargeString, dtLargeBinary:
-    needBuffers(3)
-    minBytes(1, (size + 1) * 8)
-    requireChildCount(0)
-  of dtStringView, dtBinaryView:
-    if buffers.len < 3:
-      fail("expected at least 3 buffers, got " & $buffers.len)
-    minBytes(1, size * 16)
+  of viewKinds:
+    minBytes(1, size * viewSize)
     requireChildCount(0)
   of dtList, dtMap, dtLargeList:
-    needBuffers(2)
-    let w = if k == dtLargeList: 8 else: 4
+    let w = offsetWidth(k)
     minBytes(1, (size + 1) * w)
     requireChildCount(1)
     if k == dtMap:
@@ -197,18 +163,15 @@ proc validateBuffers(dtype: DataType, length, offset: int,
       if entries.children.len != 2:
         fail("map entries must have exactly 2 fields")
   of dtListView, dtLargeListView:
-    needBuffers(3)
-    let w = if k == dtLargeListView: 8 else: 4
+    let w = offsetWidth(k)
     minBytes(1, size * w)
     minBytes(2, size * w)
     requireChildCount(1)
   of dtFixedSizeList:
-    needBuffers(1)
     requireChildCount(1)
   of dtStruct:
-    needBuffers(1)
+    discard
   of dtSparseUnion:
-    needBuffers(1)
     minBytes(0, size)
     if dtype.typeIds.len != children.len:
       fail("union type ids count does not match children count")
@@ -216,13 +179,11 @@ proc validateBuffers(dtype: DataType, length, offset: int,
       if c.length < size:
         fail("sparse union member shorter than offset + length")
   of dtDenseUnion:
-    needBuffers(2)
     minBytes(0, size)
-    minBytes(1, size * 4)
+    minBytes(1, size * sizeof(int32))
     if dtype.typeIds.len != children.len:
       fail("union type ids count does not match children count")
   of dtRunEndEncoded:
-    needBuffers(0)
     requireChildCount(2)
     let re = children[0]
     if re.kind notin {dtInt16, dtInt32, dtInt64}:
@@ -262,6 +223,13 @@ proc newArrayFromBuffers*(dtype: DataType, length: int, buffers: sink seq[Buffer
   else:
     result.nullCount = computeNullCount(result)
 
+const offsetKinds = varBinaryKinds + {dtList, dtLargeList, dtMap}
+  ## Kinds whose buffer 1 is a cumulative offset vector.
+
+proc zeroOffsets(k: DataTypeKind): Buffer =
+  ## The single zero offset entry a length-0 offset-based array needs.
+  if offsetWidth(k) == sizeof(int64): toBuffer([0'i64]) else: toBuffer([0'i32])
+
 proc newEmptyArray*(dtype: DataType, children: sink seq[Array] = @[],
                     dictionary = none(Array), name = "",
                     metadata: openArray[(string, string)] = [],
@@ -269,44 +237,18 @@ proc newEmptyArray*(dtype: DataType, children: sink seq[Array] = @[],
   ## Builds a length-0 array with the minimal valid buffers for `dtype`.
   ## Missing children are filled with null-typed defaults (and union type ids
   ## default to 0..n-1); pass `children`/`dictionary` to keep real types.
-  var bufs: seq[Buffer]
-  case dtype.kind
-  of dtNull, dtRunEndEncoded:
-    discard
-  of dtStringView, dtBinaryView:
-    bufs = @[newBuffer(0), newBuffer(0), newBuffer(0)]
-  of dtString, dtBinary:
-    bufs = @[newBuffer(0), toBuffer([0'i32]), newBuffer(0)]
-  of dtLargeString, dtLargeBinary:
-    bufs = @[newBuffer(0), toBuffer([0'i64]), newBuffer(0)]
-  of dtList, dtMap:
-    bufs = @[newBuffer(0), toBuffer([0'i32])]
-  of dtLargeList:
-    bufs = @[newBuffer(0), toBuffer([0'i64])]
-  of dtListView:
-    bufs = @[newBuffer(0), newBuffer(0), newBuffer(0)]
-  of dtLargeListView:
-    bufs = @[newBuffer(0), newBuffer(0), newBuffer(0)]
-  of dtStruct, dtFixedSizeList:
-    bufs = @[newBuffer(0)]
-  of dtSparseUnion:
-    bufs = @[newBuffer(0)]
-  of dtDenseUnion:
-    bufs = @[newBuffer(0), newBuffer(0)]
-  else:
-    bufs = @[newBuffer(0), newBuffer(0)]
+  var bufs = newSeq[Buffer](bufferCount(dtype.kind))
+  if dtype.kind in offsetKinds:
+    bufs[1] = zeroOffsets(dtype.kind)
   # Union arrays need one declared type id per member.
   var dt = dtype
-  if dt.kind in {dtSparseUnion, dtDenseUnion} and dt.typeIds.len == 0 and
-      children.len > 0:
+  if dt.kind.isUnionKind and dt.typeIds.len == 0 and children.len > 0:
     for i in 0 ..< children.len:
       dt.typeIds.add int8(i)
   var kids = children
-  if dt.kind in {dtList, dtLargeList, dtListView, dtLargeListView,
-                    dtFixedSizeList, dtStruct, dtMap, dtSparseUnion,
-                    dtDenseUnion, dtRunEndEncoded} and kids.len == 0:
+  if kids.len == 0:
     case dtype.kind
-    of dtList, dtLargeList, dtListView, dtLargeListView, dtFixedSizeList:
+    of listKinds:
       kids = @[newEmptyArray(dataType(dtNull), name = "item")]
     of dtMap:
       kids = @[newEmptyArray(dataType(dtStruct),
@@ -353,16 +295,15 @@ proc sameType*(a, b: Array): bool =
 proc materializeValidity*(a: var Array) =
   ## Ensures `buffers[0]` is a bitmap of `ceil((offset+length)/8)` bytes with all
   ## existing bits set to 1, when a null is about to be written.
-  let needed = (a.offset + a.length + 7) shr 3
+  let needed = bytesForBits(a.offset + a.length)
   if a.buffers.len == 0:
     return
   if a.buffers[0].len >= needed and a.buffers[0].len > 0:
     a.buffers[0].ensureOwned()
     return
   var bmp = newBuffer(needed)
-  if needed > 0:
-    for i in 0 ..< needed * 8:
-      setBit(bmp.dataPtr, i, true)
+  for i in 0 ..< needed * bitsPerByte:
+    setBit(bmp.dataPtr, i, true)
   if a.buffers[0].len > 0:
     copyMem(bmp.dataPtr, a.buffers[0].dataPtr, min(a.buffers[0].len, needed))
   a.buffers[0] = bmp
@@ -372,31 +313,11 @@ proc prepareMutation*(a: var Array) =
   ## materialize a missing offset entry for length-0 imports. Raises
   ## `ValueError` for sliced (`offset != 0`) nested, dictionary, union and
   ## run-end-encoded arrays, whose children cannot be shifted safely.
-  if a.dtype.kind in {dtList, dtLargeList, dtListView, dtLargeListView,
-                      dtFixedSizeList, dtStruct, dtMap, dtDenseUnion,
-                      dtSparseUnion, dtRunEndEncoded} and a.offset != 0:
-    raise newException(ValueError,
-      "cannot mutate a sliced " & format(a.dtype) & " array")
-  if a.isDictionary and a.offset != 0:
+  if a.offset != 0 and (a.dtype.kind in nestedKinds or a.isDictionary):
     raise newException(ValueError,
       "cannot mutate a sliced " & format(a.dtype) & " array")
   for b in a.buffers.mitems:
     b.ensureOwned()
   # Length-0 imports may carry nil offset buffers: materialize a zero entry.
-  case a.dtype.kind
-  of dtString, dtBinary:
-    if a.buffers.len >= 2 and a.buffers[1].len == 0:
-      a.buffers[1] = toBuffer([0'i32])
-  of dtLargeString, dtLargeBinary:
-    if a.buffers.len >= 2 and a.buffers[1].len == 0:
-      a.buffers[1] = toBuffer([0'i64])
-  of dtList, dtMap:
-    if a.buffers.len >= 2 and a.buffers[1].len == 0:
-      a.buffers[1] = toBuffer([0'i32])
-  of dtLargeList:
-    if a.buffers.len >= 2 and a.buffers[1].len == 0:
-      a.buffers[1] = toBuffer([0'i64])
-  else:
-    discard
-  if a.dtype.kind in {dtDenseUnion, dtSparseUnion, dtRunEndEncoded}:
-    discard
+  if a.dtype.kind in offsetKinds and a.buffers.len >= 2 and a.buffers[1].len == 0:
+    a.buffers[1] = zeroOffsets(a.dtype.kind)

@@ -5,12 +5,6 @@ import saezh
 import saezh/ops
 import ./helpers
 
-proc emptyOf(dt: DataType): Array =
-  newEmptyArray(dt)
-
-proc one(dt: DataType, v: Value): Array =
-  fromValues(emptyOf(dt), [v])
-
 suite "Every fixed-width payload target":
   ltest "integer targets, width by width":
     check one(dataType(dtInt8), toValue(1'i64))[0].intVal == 1

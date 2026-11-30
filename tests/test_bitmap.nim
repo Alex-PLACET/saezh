@@ -4,6 +4,12 @@ import std/[unittest, random, sequtils]
 import saezh/[buffer, bitmap]
 import ./helpers
 
+const
+  seed = 42
+    ## Fixed seed so the randomised insert/delete model reproduces.
+  iterations = 500
+    ## Random bitmap edits checked against the model.
+
 suite "bitmap":
   ltest "get/set":
     var b = newBuffer(2)
@@ -47,11 +53,11 @@ suite "bitmap":
     check cast[ptr UncheckedArray[byte]](b.dataPtr)[0] == 0b1101
 
   ltest "insert/delete bits against a model":
-    var r = initRand(42)
+    var r = initRand(seed)
     var model: seq[bool]
     var bitLen = 0
     var b = newBuffer(0)
-    for iter in 0 ..< 500:
+    for iter in 0 ..< iterations:
       if model.len == 0 or r.rand(1) == 0:
         let pos = if model.len == 0: 0 else: r.rand(model.len)
         let n = r.rand(5)

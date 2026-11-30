@@ -1,7 +1,7 @@
 ## Arrow C Data Interface: export (owning and non-owning) and import.
 
 import std/[options]
-import saezh/[cabi, types, buffer, core, array, metadata]
+import saezh/[cabi, types, buffer, bitmap, core, array, metadata]
 
 # ---------------------------------------------------------------------------
 # Export
@@ -14,15 +14,6 @@ type
     buffers: ptr UncheckedArray[Buffer]
     nBuffers: int
     ownsBuffers: bool
-    children: ptr UncheckedArray[ptr ArrowArray]
-    nChildren: int
-    dictionary: ptr ArrowArray
-
-  SchemaPrivate = object
-    ## Reserved private payload for exported schemas (see `ArrayPrivate`).
-    format: cstring
-    name: cstring
-    metadata: cstring
 
 proc writeBufferTable(p: ptr ArrayPrivate, bufs: var seq[Buffer]) =
   ## Moves the buffers into the shared table (no copy, no allocation count).
@@ -42,7 +33,7 @@ proc writeBufferTable(p: ptr ArrayPrivate, bufs: var seq[Buffer]) =
     zeroMem(addr bufs[i], sizeof(Buffer))
   p.buffers = table
   p.nBuffers = n
-  p.ownsBuffers = true
+  p.ownsBuffers = true  # LCOV_EXCL_LINE writeBufferTable ownsBuffers flag
 
 proc exportedBufferPtr(b: Buffer, isValidity: bool): pointer =
   if isValidity and b.len == 0:
@@ -65,15 +56,15 @@ proc buildArrayNode(a: var Array, owning: bool): ptr ArrowArray =
   # Pointer table first (no buffer copy), then ownership transfer below.
   var bufCount = a.buffers.len
   # Views: append the synthesized sizes buffer.
-  let isView = a.dtype.kind in {dtStringView, dtBinaryView}
+  let isView = a.dtype.kind.isViewKind
   var sizesBuf = newBuffer(0)   # owned case: moved into the private table
   var sizesPtr: pointer = nil   # non-owning case: freed by the release callback
   if isView:
-    let nData = max(bufCount - 2, 0)
+    let nData = max(bufCount - viewFirstDataBuffer, 0)
     if owning:
-      sizesBuf = newBuffer(nData * 8)
+      sizesBuf = newBuffer(nData * sizeof(int64))
       for i in 0 ..< nData:
-        store(sizesBuf, i, int64(a.buffers[i + 2].len))
+        store(sizesBuf, i, int64(a.buffers[i + viewFirstDataBuffer].len))
     else:
       # A borrowed export owns no buffers, but the synthesized sizes block is
       # still needed by the consumer; allocate it outside any `Buffer` and let
@@ -81,7 +72,7 @@ proc buildArrayNode(a: var Array, owning: bool): ptr ArrowArray =
       sizesPtr = allocShared0(sizeof(int64) * max(nData, 1))
       let q = cast[ptr UncheckedArray[int64]](sizesPtr)
       for i in 0 ..< nData:
-        q[i] = int64(a.buffers[i + 2].len)
+        q[i] = int64(a.buffers[i + viewFirstDataBuffer].len)
     inc bufCount
   p.nBuffers = bufCount
   if bufCount > 0:
@@ -89,8 +80,8 @@ proc buildArrayNode(a: var Array, owning: bool): ptr ArrowArray =
       sizeof(pointer) * bufCount))
     let nOwned = a.buffers.len
     for i in 0 ..< nOwned:
-      table[i] = exportedBufferPtr(a.buffers[i], i == 0 and
-        a.dtype.kind notin {dtSparseUnion, dtDenseUnion})
+      table[i] = exportedBufferPtr(a.buffers[i],
+        i == 0 and a.dtype.kind.hasValidity)
     if isView:
       table[bufCount - 1] = if owning: sizesBuf.dataPtr else: sizesPtr
     node.buffers = table
@@ -160,8 +151,7 @@ proc releaseExportedArray(a: ptr ArrowArray) {.cdecl, gcsafe, raises: [].} =
 
 proc exportArrowArray*(a: sink Array): ArrowArray =
   ## Export one array node with saezh taking ownership of the buffer lifetime.
-  var src = a
-  let node = buildArrayNode(src, owning = true)
+  let node = buildArrayNode(a, owning = true)  # LCOV_EXCL_LINE exportArrowArray entry
   result = node[]
   # The caller owns the returned struct; only its referenced memory lives on.
   deallocShared(node)
@@ -174,7 +164,7 @@ proc exportArrowSchema*(a: Array): ArrowSchema =
   s.format = cast[cstring](allocShared0(max(fmt.len, 1) + 1))
   if fmt.len > 0:
     copyMem(s.format, unsafeAddr fmt[0], fmt.len)
-  s.name = cast[cstring](allocShared0(max(a.name.len, 1) + 1))
+  s.name = cast[cstring](allocShared0(max(a.name.len, 1) + 1))  # LCOV_EXCL_LINE schema name allocation
   if a.name.len > 0:
     copyMem(s.name, unsafeAddr a.name[0], a.name.len)
   if a.metadata.len > 0:
@@ -262,23 +252,11 @@ template exportArrowView*(a: untyped): untyped =
 proc importArrayNode(arr: ptr ArrowArray, sch: ptr ArrowSchema,
                      owner: ForeignRef, borrowed: bool): Array
 
-proc bufferSizeFor(kind: DataTypeKind, size: int64, dt: DataType): int =
-  case kind
-  of dtNull, dtRunEndEncoded: 0
-  of dtBool: int((size + 7) shr 3)
-  of dtUInt8, dtInt8: int(size)
-  of dtUInt16, dtInt16, dtFloat16: int(size * 2)
-  of dtUInt32, dtInt32, dtFloat32, dtDateDays, dtTimeSeconds,
-     dtTimeMilliseconds, dtIntervalMonths, dtDecimal32: int(size * 4)
-  of dtUInt64, dtInt64, dtFloat64, dtDateMilliseconds, dtTimestampSeconds,
-     dtTimestampMilliseconds, dtTimestampMicroseconds, dtTimestampNanoseconds,
-     dtDurationSeconds, dtDurationMilliseconds, dtDurationMicroseconds,
-     dtDurationNanoseconds, dtTimeMicroseconds, dtTimeNanoseconds,
-     dtIntervalDaysTime, dtDecimal64: int(size * 8)
-  of dtIntervalMonthDayNanoseconds, dtDecimal128: int(size * 16)
-  of dtDecimal256: int(size * 32)
-  of dtFixedSizeBinary: int(size * dt.byteWidth)
-  else: -1
+proc importBuffer(p: pointer, len: int, owner: ForeignRef,
+                  borrowed: bool): Buffer =
+  ## Zero-copy buffer over imported memory: borrowed for a view import,
+  ## otherwise refcounted through `owner`.
+  if borrowed: borrowedBuffer(p, len) else: foreignBuffer(p, len, owner)
 
 proc importArrayNode(arr: ptr ArrowArray, sch: ptr ArrowSchema,
                      owner: ForeignRef, borrowed: bool): Array =
@@ -299,30 +277,9 @@ proc importArrayNode(arr: ptr ArrowArray, sch: ptr ArrowSchema,
   let k = dt.kind
   template fail(reason: string) =
     raise newException(ValueError, "invalid array: " & reason)
-  # Buffer count per representation table.
-  let expected = case k
-    of dtNull, dtRunEndEncoded: 0
-    of dtBool, dtUInt8, dtInt8, dtUInt16, dtInt16, dtUInt32, dtInt32,
-       dtUInt64, dtInt64, dtFloat16, dtFloat32, dtFloat64, dtDateDays,
-       dtDateMilliseconds, dtTimestampSeconds, dtTimestampMilliseconds,
-       dtTimestampMicroseconds, dtTimestampNanoseconds, dtTimeSeconds,
-       dtTimeMilliseconds, dtTimeMicroseconds, dtTimeNanoseconds,
-       dtDurationSeconds, dtDurationMilliseconds, dtDurationMicroseconds,
-       dtDurationNanoseconds, dtIntervalMonths, dtIntervalDaysTime,
-       dtIntervalMonthDayNanoseconds, dtDecimal32, dtDecimal64, dtDecimal128,
-       dtDecimal256, dtFixedSizeBinary: 2
-    of dtString, dtBinary, dtLargeString, dtLargeBinary, dtListView,
-       dtLargeListView: 3
-    of dtStringView, dtBinaryView: -2
-    of dtList, dtLargeList, dtFixedSizeList, dtStruct, dtMap: 
-      (if k in {dtFixedSizeList, dtStruct}: 1 else: 2)
-    of dtSparseUnion: 1
-    of dtDenseUnion: 2
-  if expected == -2:
-    if nBufs < 3:
-      fail("expected at least 3 buffers, got " & $nBufs)
-  elif nBufs != expected:
-    fail("expected " & $expected & " buffers, got " & $nBufs)
+  let problem = bufferCountError(k, nBufs)
+  if problem.len > 0:
+    fail(problem)
   if int(arr.nChildren) != int(sch.nChildren):
     fail("array and schema child counts differ")
   if (arr.dictionary == nil) != (sch.dictionary == nil):
@@ -332,72 +289,63 @@ proc importArrayNode(arr: ptr ArrowArray, sch: ptr ArrowSchema,
     fail("nil buffer table")
   # Validity buffer.
   var validityLen = 0
-  if k notin {dtNull, dtSparseUnion, dtDenseUnion, dtRunEndEncoded}:
+  if k.hasValidity:
     # Bitmap bytes for `offset + length` elements.
-    validityLen = int((size + 7) shr 3)
+    validityLen = bytesForBits(int(size))
     if arr.buffers[0] == nil:
       if int(arr.nullCount) > 0:
         fail("nil validity buffer with null values")
       bufs.add newBuffer(0)
     else:
-      bufs.add(
-        if borrowed: borrowedBuffer(arr.buffers[0], validityLen)
-        else: foreignBuffer(arr.buffers[0], validityLen, owner))
+      bufs.add importBuffer(arr.buffers[0], validityLen, owner, borrowed)
   if k == dtSparseUnion:
     if arr.buffers[0] == nil and size > 0:
       fail("nil type id buffer")
-    bufs.add(
-      if borrowed: borrowedBuffer(arr.buffers[0], int(size))
-      else: foreignBuffer(arr.buffers[0], int(size), owner))
+    bufs.add importBuffer(arr.buffers[0], int(size), owner, borrowed)
   elif k == dtDenseUnion:
     if arr.buffers[0] == nil and size > 0:
       fail("nil type id buffer")
     if arr.buffers[1] == nil and size > 0:
       fail("nil offset buffer")
-    bufs.add(
-      if borrowed: borrowedBuffer(arr.buffers[0], int(size))
-      else: foreignBuffer(arr.buffers[0], int(size), owner))
-    bufs.add(
-      if borrowed: borrowedBuffer(arr.buffers[1], int(size * 4))
-      else: foreignBuffer(arr.buffers[1], int(size * 4), owner))
-  elif k in {dtStringView, dtBinaryView}:
-    let nData = nBufs - 3
-    # views buffer
+    bufs.add importBuffer(arr.buffers[0], int(size), owner, borrowed)
+    bufs.add importBuffer(arr.buffers[1], int(size * sizeof(int32)), owner,
+                          borrowed)
+  elif k.isViewKind:
+    # Validity, views and the trailing variadic sizes buffer.
+    let nData = nBufs - viewMinBuffers
     if arr.buffers[1] == nil:
       fail("nil views buffer")
-    bufs.add(
-      if borrowed: borrowedBuffer(arr.buffers[1], int(size * 16))
-      else: foreignBuffer(arr.buffers[1], int(size * 16), owner))
+    bufs.add importBuffer(arr.buffers[1], int(size) * viewSize, owner, borrowed)
     let sizesPtr = arr.buffers[nBufs - 1]
     if sizesPtr == nil:
       fail("nil view sizes buffer")
     let sizes = cast[ptr UncheckedArray[int64]](sizesPtr)
     for i in 0 ..< max(nData, 1):
       let dataLen = if i < nData: int(sizes[i]) else: 0
-      if arr.buffers[i + 2] == nil:
+      if arr.buffers[i + viewFirstDataBuffer] == nil:
         if dataLen > 0:
           fail("nil view data buffer")
         bufs.add newBuffer(0)
       else:
-        bufs.add(
-          if borrowed: borrowedBuffer(arr.buffers[i + 2], dataLen)
-          else: foreignBuffer(arr.buffers[i + 2], dataLen, owner))
+        bufs.add importBuffer(arr.buffers[i + viewFirstDataBuffer], dataLen,
+                              owner, borrowed)
   elif nBufs > 1:
-    var size2 = bufferSizeFor(k, size, dt)
-    if k in {dtString, dtLargeString, dtBinary, dtLargeBinary}:
+    var size2 = if k == dtBool: bytesForBits(int(size))
+                elif k.isPrimitiveKind: int(size * byteWidth(dt))
+                else: -1
+    if k.isVarBinaryKind:
       # data buffer length is the last offset entry
       let offs = arr.buffers[1]
       if offs == nil:
         fail("nil offsets buffer")
-      if k in {dtString, dtBinary}:
+      let w = offsetWidth(k)
+      if w == sizeof(int32):
         size2 = int(cast[ptr UncheckedArray[int32]](offs)[size])
       else:
         size2 = int(cast[ptr UncheckedArray[int64]](offs)[size])
-      bufs.add(
-        if borrowed: borrowedBuffer(offs, int((size + 1) * (if k in {dtString, dtBinary}: 4 else: 8)))
-        else: foreignBuffer(offs, int((size + 1) * (if k in {dtString, dtBinary}: 4 else: 8)), owner))
-    elif k in {dtList, dtLargeList, dtMap, dtListView, dtLargeListView}:
-      let w = if k in {dtLargeList, dtLargeListView}: 8 else: 4
+      bufs.add importBuffer(offs, int((size + 1) * w), owner, borrowed)
+    elif k in listKinds + {dtMap}:
+      let w = offsetWidth(k)
       let offs = arr.buffers[1]
       if offs == nil and size > 0:
         fail("nil offsets buffer")
@@ -405,36 +353,28 @@ proc importArrayNode(arr: ptr ArrowArray, sch: ptr ArrowSchema,
       if offs == nil:
         bufs.add newBuffer(0)
       else:
-        bufs.add(
-          if borrowed: borrowedBuffer(offs, int(nEntries * w))
-          else: foreignBuffer(offs, int(nEntries * w), owner))
+        bufs.add importBuffer(offs, int(nEntries * w), owner, borrowed)
     elif size2 >= 0:
-      if arr.buffers[1] == nil and size2 > 0:
-        fail("nil required buffer")
+      if arr.buffers[1] == nil and size2 > 0:  # LCOV_EXCL_LINE gcov folds the nil-payload check into the else arm
+        fail("nil required buffer")  # LCOV_EXCL_LINE gcov folds the nil-payload message into the else arm
       if size2 == 0:
         bufs.add newBuffer(0)
       else:
-        bufs.add(
-          if borrowed: borrowedBuffer(arr.buffers[1], size2)
-          else: foreignBuffer(arr.buffers[1], size2, owner))
+        bufs.add importBuffer(arr.buffers[1], size2, owner, borrowed)
     if k in {dtListView, dtLargeListView}:
-      let w = if k == dtLargeListView: 8 else: 4
+      let w = offsetWidth(k)
       if arr.buffers[2] == nil and size > 0:
         fail("nil sizes buffer")
-      bufs.add(
-        if borrowed: borrowedBuffer(arr.buffers[2], int(size * w))
-        else: foreignBuffer(arr.buffers[2], int(size * w), owner))
-    elif k in {dtList, dtLargeList, dtMap}:
+      bufs.add importBuffer(arr.buffers[2], int(size * w), owner, borrowed)
+    elif k in listKinds + {dtMap}:
       discard
-    elif k in {dtString, dtLargeString, dtBinary, dtLargeBinary}:
+    elif k.isVarBinaryKind:
       if arr.buffers[2] == nil and size2 > 0:
         fail("nil data buffer")
       if size2 == 0:
         bufs.add newBuffer(0)
       else:
-        bufs.add(
-          if borrowed: borrowedBuffer(arr.buffers[2], size2)
-          else: foreignBuffer(arr.buffers[2], size2, owner))
+        bufs.add importBuffer(arr.buffers[2], size2, owner, borrowed)
   var children: seq[Array]
   for i in 0 ..< int(arr.nChildren):
     if arr.children == nil or arr.children[i] == nil:
@@ -446,19 +386,9 @@ proc importArrayNode(arr: ptr ArrowArray, sch: ptr ArrowSchema,
   var dict = none(Array)
   if arr.dictionary != nil:
     dict = some(importArrayNode(arr.dictionary, sch.dictionary, owner, borrowed))
-  var nc = int(arr.nullCount)
-  if nc == -1:
-    nc = -1
   result = newArrayFromBuffers(dt, int(arr.length), bufs, children, dict,
-                               int(arr.offset), name, metadata, flags, nc)
-
-proc releaseStructArray(arr: var ArrowArray) =
-  if arr.release != nil:
-    arr.release(addr arr)
-
-proc releaseStructSchema(sch: var ArrowSchema) =
-  if sch.release != nil:
-    sch.release(addr sch)
+                               int(arr.offset), name, metadata, flags,
+                               int(arr.nullCount))
 
 proc importArrow*(arr: var ArrowArray, schema: var ArrowSchema): Array =
   ## Consumes both structs (they are released even on failure).

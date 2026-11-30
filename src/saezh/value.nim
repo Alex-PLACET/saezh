@@ -8,32 +8,26 @@ type
     ## Type-erased element: `kind` selects which field is meaningful; `dtNull`
     ## represents a null value (all payload fields unused).
     case kind*: DataTypeKind
-    of dtNull, dtDenseUnion, dtSparseUnion, dtRunEndEncoded:
+    of unionKinds + {dtNull, dtRunEndEncoded}:
       discard
     of dtBool:
       boolVal*: bool
-    of dtInt8, dtInt16, dtInt32, dtInt64, dtDateDays, dtDateMilliseconds,
-       dtTimestampSeconds, dtTimestampMilliseconds, dtTimestampMicroseconds,
-       dtTimestampNanoseconds, dtTimeSeconds, dtTimeMilliseconds,
-       dtTimeMicroseconds, dtTimeNanoseconds, dtDurationSeconds,
-       dtDurationMilliseconds, dtDurationMicroseconds, dtDurationNanoseconds,
-       dtIntervalMonths:
+    of signedIntKinds + intTemporalKinds:
       intVal*: int64
-    of dtUInt8, dtUInt16, dtUInt32, dtUInt64:
+    of unsignedIntKinds:
       uintVal*: uint64
-    of dtFloat16, dtFloat32, dtFloat64:
+    of floatKinds:
       floatVal*: float64
-    of dtString, dtLargeString, dtStringView, dtBinary, dtLargeBinary,
-       dtBinaryView, dtFixedSizeBinary:
+    of varBinaryKinds + viewKinds + {dtFixedSizeBinary}:
       bytesVal*: string
-    of dtDecimal32, dtDecimal64, dtDecimal128, dtDecimal256:
+    of decimalKinds:
       decVal*: Int256
       decScale*: int
     of dtIntervalDaysTime:
       daysTimeVal*: DaysTimeInterval
     of dtIntervalMonthDayNanoseconds:
       mdnVal*: MonthDayNanoInterval
-    of dtList, dtLargeList, dtListView, dtLargeListView, dtFixedSizeList:
+    of listKinds:
       listVal*: seq[Value]
     of dtStruct:
       fieldNames*: seq[string]
@@ -92,18 +86,9 @@ proc toValue*[T](d: Decimal[T]): Value =
 
 proc listValue*(items: seq[Value], kind = dtList): Value =
   ## Wraps a sequence as one of the list kinds; unknown `kind` falls back to `dtList`.
-  result = Value(kind: dtList)
   case kind
-  of dtLargeList:
-    result = Value(kind: dtLargeList, listVal: items)
-  of dtListView:
-    result = Value(kind: dtListView, listVal: items)
-  of dtLargeListView:
-    result = Value(kind: dtLargeListView, listVal: items)
-  of dtFixedSizeList:
-    result = Value(kind: dtFixedSizeList, listVal: items)
-  else:
-    result = Value(kind: dtList, listVal: items)
+  of listKinds: Value(kind: kind, listVal: items)
+  else: Value(kind: dtList, listVal: items)
 
 proc structValue*(names: seq[string], vals: seq[Value]): Value =
   ## Wraps parallel field names and values as `dtStruct`.
@@ -119,29 +104,22 @@ proc `==`*(a, b: Value): bool =
   if a.kind != b.kind:
     return false
   case a.kind
-  of dtNull, dtDenseUnion, dtSparseUnion, dtRunEndEncoded: true
+  of unionKinds + {dtNull, dtRunEndEncoded}: true
   of dtBool: a.boolVal == b.boolVal
-  of dtInt8, dtInt16, dtInt32, dtInt64, dtDateDays, dtDateMilliseconds,
-     dtTimestampSeconds, dtTimestampMilliseconds, dtTimestampMicroseconds,
-     dtTimestampNanoseconds, dtTimeSeconds, dtTimeMilliseconds,
-     dtTimeMicroseconds, dtTimeNanoseconds, dtDurationSeconds,
-     dtDurationMilliseconds, dtDurationMicroseconds, dtDurationNanoseconds,
-     dtIntervalMonths:
+  of signedIntKinds + intTemporalKinds:
     a.intVal == b.intVal
-  of dtUInt8, dtUInt16, dtUInt32, dtUInt64: a.uintVal == b.uintVal
-  of dtFloat16, dtFloat32, dtFloat64: a.floatVal == b.floatVal
-  of dtString, dtLargeString, dtStringView, dtBinary, dtLargeBinary,
-     dtBinaryView, dtFixedSizeBinary:
+  of unsignedIntKinds: a.uintVal == b.uintVal
+  of floatKinds: a.floatVal == b.floatVal
+  of varBinaryKinds + viewKinds + {dtFixedSizeBinary}:
     a.bytesVal == b.bytesVal
-  of dtDecimal32, dtDecimal64, dtDecimal128, dtDecimal256:
-    a.decVal == b.decVal and a.decScale == b.decScale
+  of decimalKinds: a.decVal == b.decVal and a.decScale == b.decScale
   of dtIntervalDaysTime:
     a.daysTimeVal.days == b.daysTimeVal.days and
       a.daysTimeVal.milliseconds == b.daysTimeVal.milliseconds
   of dtIntervalMonthDayNanoseconds:
     a.mdnVal.months == b.mdnVal.months and a.mdnVal.days == b.mdnVal.days and
       a.mdnVal.nanoseconds == b.mdnVal.nanoseconds
-  of dtList, dtLargeList, dtListView, dtLargeListView, dtFixedSizeList:
+  of listKinds:
     if a.listVal.len != b.listVal.len:
       return false
     for i in 0 ..< a.listVal.len:
@@ -197,46 +175,29 @@ proc floatStr(x: float64, isHalfOrSingle: bool): string =
 
 proc `$`*(v: Value): string =
   case v.kind
-  of dtNull, dtDenseUnion, dtSparseUnion, dtRunEndEncoded:
+  of unionKinds + {dtNull, dtRunEndEncoded}:
     result = "null"
   of dtBool:
     result = (if v.boolVal: "true" else: "false")
-  of dtInt8, dtInt16, dtInt32, dtInt64, dtDateDays, dtDateMilliseconds,
-     dtTimestampSeconds, dtTimestampMilliseconds, dtTimestampMicroseconds,
-     dtTimestampNanoseconds, dtTimeSeconds, dtTimeMilliseconds,
-     dtTimeMicroseconds, dtTimeNanoseconds, dtDurationSeconds,
-     dtDurationMilliseconds, dtDurationMicroseconds, dtDurationNanoseconds,
-     dtIntervalMonths:
+  of signedIntKinds + intTemporalKinds:
     result = $v.intVal
-  of dtUInt8, dtUInt16, dtUInt32, dtUInt64:
+  of unsignedIntKinds:
     result = $v.uintVal
-  of dtFloat16, dtFloat32, dtFloat64:
+  of floatKinds:
     result = floatStr(v.floatVal, v.kind != dtFloat64)
-  of dtString, dtLargeString, dtStringView:
-    result = v.bytesVal
-  of dtBinary, dtLargeBinary, dtBinaryView, dtFixedSizeBinary:
-    result = hexOf(v.bytesVal)
-  of dtDecimal32, dtDecimal64, dtDecimal128, dtDecimal256:
-    let raw = $v.decVal
-    var negative = false
-    var digits = raw
-    if digits.len > 0 and digits[0] == '-':
-      negative = true
-      digits = digits[1 .. ^1]
-    if v.decScale <= 0:
-      result = raw & repeat('0', -v.decScale)
+  of varBinaryKinds + viewKinds + {dtFixedSizeBinary}:
+    if v.kind in {dtString, dtLargeString, dtStringView}:
+      result = v.bytesVal
     else:
-      if digits.len <= v.decScale:
-        digits = repeat('0', v.decScale - digits.len + 1) & digits
-      let intPart = digits[0 ..< digits.len - v.decScale]
-      let fracPart = digits[digits.len - v.decScale .. ^1]
-      result = (if negative: "-" else: "") & intPart & "." & fracPart
+      result = hexOf(v.bytesVal)
+  of decimalKinds:
+    result = $Decimal[Int256](value: v.decVal, scale: v.decScale)
   of dtIntervalDaysTime:
     result = $v.daysTimeVal.days & "d" & $v.daysTimeVal.milliseconds & "ms"
   of dtIntervalMonthDayNanoseconds:
     result = $v.mdnVal.months & "M" & $v.mdnVal.days & "d" &
-      $v.mdnVal.nanoseconds & "ns"
-  of dtList, dtLargeList, dtListView, dtLargeListView, dtFixedSizeList:
+      $v.mdnVal.nanoseconds & "ns"  # LCOV_EXCL_LINE continuation line of the month-day-nano string
+  of listKinds:
     var parts: seq[string]
     for item in v.listVal:
       parts.add $item

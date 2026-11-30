@@ -17,10 +17,6 @@ proc `[]`*(a: NullArray, i: int): Value =
   checkIndex(a.base, i)
   nullValue()
 
-proc `[]`*(a: NullArray, i: BackwardsIndex): Value =
-  ## Indexes from the end.
-  a[a.base.len - int(i)]
-
 iterator items*(a: NullArray): Value =
   ## Yields `nullValue()` once per element.
   for i in 0 ..< a.base.len:
@@ -38,7 +34,3 @@ proc setLen*(a: var NullArray, n: int) =
     raise newException(ValueError, "negative length")
   a.base.length = n
   a.base.nullCount = n
-
-proc `[]`*(a: NullArray, s: HSlice[int, int]): NullArray =
-  ## Zero-copy slice of the array.
-  result.base = a.base[s.a .. s.b]

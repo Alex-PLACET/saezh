@@ -9,7 +9,10 @@ keeping them in the denominator makes 100 % unreachable and hides genuine gaps.
 Only records whose source line is *provably* not an instruction are dropped;
 every executable line is preserved so real uncovered code still fails the gate.
 """
-import re, sys
+import os, re, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lcov_lib import Src
 
 def is_artifact(line):
     s = line.strip()
@@ -58,7 +61,7 @@ def is_artifact(line):
     if re.match(r'^\w+\s*:\s*[^=]+(=\s*\[\])?,?$', s) and '(' not in s.split(':')[0]: return True
     if re.match(r'^\w+\s*:\s*\w+\s*=\s*[\w\[\].]+$', s): return True
     if re.match(r'^\w+\s*=\s*[\w\[\].]+[,)]*$', s): return True
-    if s in ('):', '):', '=', '):'): return True
+    if s in ('):', '='): return True
     if re.match(r'^[\w]+\s*=\s*\[\],?$', s): return True
     # Remaining signature-continuation shapes: a bare `name: type = default)`
     # tail, a lone closing paren, or a parameter list wrap.
@@ -76,16 +79,10 @@ def is_artifact(line):
     if re.match(r'^[\w.]+,\s*[\w.]+(,\s*[\w.]+)*:?$', s) and '=' not in s: return True
     return False
 
-src_cache = {}
-def source(path):
-    if path not in src_cache:
-        try: src_cache[path] = open(path).read().splitlines()
-        except OSError: src_cache[path] = []
-    return src_cache[path]
-
 def main(path, out):
     cur = None
     kept = dropped = 0
+    src = Src()
     with open(out, 'w') as f:
         for raw in open(path):
             line = raw.rstrip('\n')
@@ -93,8 +90,7 @@ def main(path, out):
                 cur = line[3:]
             elif line.startswith('DA:') and cur:
                 n, h = line[3:].split(',')[:2]
-                src = source(cur)
-                text = src[int(n)-1] if int(n)-1 < len(src) else ''
+                text = src.text(cur, int(n))
                 if is_artifact(text):
                     dropped += 1
                     continue

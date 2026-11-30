@@ -239,25 +239,13 @@ suite "primitive owning read views":
     check a.value(3, 4) == 40'i32
     # the bound is a real check: out-of-range still raises
     for i in [-1, 4, 99]:
-      var caught = false
-      try: discard a.value(i, 4)
-      except IndexDefect: caught = true
-      check caught
+      expect IndexDefect: discard a.value(i, 4)
     # a bound wider than the array is rejected outright
-    var caughtWide = false
-    try: discard a.value(0, 100)
-    except IndexDefect: caughtWide = true
-    check caughtWide
+    expect IndexDefect: discard a.value(0, 100)
     for i in [4, 5, 99]:
-      var caught = false
-      try: discard a.value(i, 100)
-      except IndexDefect: caught = true
-      check caught
+      expect IndexDefect: discard a.value(i, 100)
     # a tighter bound is honoured too
-    var caught = false
-    try: discard a.value(2, 2)
-    except IndexDefect: caught = true
-    check caught
+    expect IndexDefect: discard a.value(2, 2)
     # the two-argument form is unchanged
     check a.value(1) == 20'i32
     # works for bit-packed bools and on slices
@@ -311,19 +299,10 @@ suite "primitive owning read views":
     let view = a.readView()
     check view.value(2, 4) == 30'i32
     for i in [-1, 4, 99]:
-      var caught = false
-      try: discard view.value(i, 4)
-      except IndexDefect: caught = true
-      check caught
-    var wide = false
-    try: discard view.value(0, 100)
-    except IndexDefect: wide = true
-    check wide
+      expect IndexDefect: discard view.value(i, 4)
+    expect IndexDefect: discard view.value(0, 100)
     # tighter than the view is honoured
-    var tight = false
-    try: discard view.value(2, 2)
-    except IndexDefect: tight = true
-    check tight
+    expect IndexDefect: discard view.value(2, 2)
     # windows and bools
     var w = view.prefixTo(3)
     check w.value(1, 3) == 20'i32

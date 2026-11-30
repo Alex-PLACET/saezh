@@ -1,5 +1,8 @@
-import std/[unittest, sequtils, formatfloat, strutils]
-import saezh/[buffer, types, float16]
+import std/[unittest, formatfloat, os, algorithm, strutils]
+import saezh/[buffer, types, float16, value, core, ops, array, layouts,
+             c_data, cabi]
+
+export os
 
 template ltest*(name: string, body: untyped) =
   ## Leak-checked test: the owned byte count must return to its baseline.
@@ -39,3 +42,45 @@ proc sampleValues*(T: typedesc): seq[T] =
     @[T(0), T(1.5), T(-2.25), T(3), T(-4)]
   else:
     @[T(0), T(1), T(2), T(3), T(4)]
+
+proc arr*[T](vals: openArray[T]): Array =
+  ## One array of raw values, the all-valid `PrimitiveArray[T]` it builds.
+  newPrimitiveArray[T](@vals).toArray
+
+proc releaseIfNeeded*(a: var ArrowArray) =
+  ## Releases `a` when its producer installed a release callback.
+  if a.release != nil:
+    a.release(addr a)
+
+proc releaseIfNeeded*(s: var ArrowSchema) =
+  ## Releases `s` when its producer installed a release callback.
+  if s.release != nil:
+    s.release(addr s)
+
+proc roundTrip*(a: Array): Array =
+  ## Exports and re-imports `a`, checking the result against it.
+  var ex = exportArrow(a)
+  importArrow(ex.array, ex.schema)
+
+proc jsonDir*(): string =
+  ## Directory holding the Arrow integration JSON fixtures.
+  currentSourcePath.parentDir / "integration" / "jsons"
+
+proc jsonPaths*(): seq[string] =
+  ## Every integration JSON fixture, sorted.
+  for kind, path in walkDir(jsonDir()):
+    if kind == pcFile and path.endsWith(".json"):
+      result.add path
+  result.sort()
+
+proc one*(dt: DataType, v: Value): Array =
+  ## A one-element array of `dt` holding `v`.
+  fromValues(newEmptyArray(dt), [v])
+
+const
+  fixtureLen* = 137
+    ## Rows in the shared primitive read/write fixtures.
+  maxSliceStart* = 7
+    ## Largest start offset the slice fixtures sweep.
+  slicedLen* = 129
+    ## Length of the window every slice fixture reads.

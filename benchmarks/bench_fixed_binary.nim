@@ -14,11 +14,7 @@ proc main() =
       for j in 0 ..< width:
         v[i][j] = byte((i + j) and 0xff)
     v)
-  let allValidity = (block:
-    var v = newSeq[bool](allVals.len)
-    for i in 0 ..< v.len:
-      v[i] = i mod 10 != 0
-    v)
+  let allValidity = validityFor(allVals.len, 10)
   let sizeList = sizes()
 
   bench("FixedSizeBinaryArray.new", sizeList,
@@ -74,7 +70,6 @@ proc main() =
           var b = a
           b.zeroNullValues()
           keep b.len)
-  keep sinkValue()
   finish()
 
 when isMainModule:

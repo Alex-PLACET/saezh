@@ -4,18 +4,6 @@ import std/[unittest, options]
 import saezh
 import ./helpers
 
-proc releaseIfNeeded(a: var ArrowArray) =
-  if a.release != nil:
-    a.release(addr a)
-
-proc releaseIfNeeded(s: var ArrowSchema) =
-  if s.release != nil:
-    s.release(addr s)
-
-proc roundTrip(a: Array): Array =
-  var ex = exportArrow(a)
-  result = importArrow(ex.array, ex.schema)
-
 suite "Export branches by layout":
   ltest "null array has no buffers":
     var ex = exportArrow(newNullArray(3).toArray)

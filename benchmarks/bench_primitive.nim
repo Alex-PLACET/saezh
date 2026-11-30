@@ -8,10 +8,8 @@ template primitiveBench(T: typedesc) =
   var allVals = newSeq[T](sizes()[^1])
   for i in 0 ..< allVals.len:
     when T is bool: allVals[i] = (i and 1) == 0
-    elif T is SomeInteger or T is SomeFloat: allVals[i] = T(i and 0x3f)
-  var allValidity = newSeq[bool](allVals.len)
-  for i in 0 ..< allValidity.len:
-    allValidity[i] = i mod 10 != 0
+    elif T is SomeInteger or T is SomeFloat: allVals[i] = T(i and valueMask)
+  let allValidity = validityFor(allVals.len, 10)
 
   let tag = "PrimitiveArray[" & $T & "]"
   bench(tag & ".newPrimitiveArray", sizes(),
@@ -77,7 +75,6 @@ proc main() =
   primitiveBench float32
   primitiveBench float64
   primitiveBench bool
-  keep sinkValue()
   finish()
 
 when isMainModule:

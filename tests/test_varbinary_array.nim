@@ -170,13 +170,8 @@ template varBinarySuite(V: typedesc, O: typedesc, ctor: untyped) =
         near.add(vals[0])
 
   ltest "offset overflow":
-    when V is string:
-      var a = newVarBinaryArray[V, O](@[""], nullable = false)
-    else:
-      var a = newVarBinaryArray[V, O](@[@[byte 0]], nullable = false)
     expect ValueError:
       discard addOffsetChecked(high(int32) - 1'i32, 2)
-    discard a
 
 varBinarySuite(string, int32, newStringArray)
 varBinarySuite(string, int64, newLargeStringArray)

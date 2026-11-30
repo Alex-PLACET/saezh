@@ -6,7 +6,7 @@ import bench_common
 proc intArray(n: int, last: int32 = 0): Array =
   var vals = newSeq[int32](n)
   for i in 0 ..< n:
-    vals[i] = if i == n - 1: last else: int32(i and 0x3f)
+    vals[i] = if i == n - 1: last else: int32(i and valueMask)
   newPrimitiveArray[int32](vals, nullable = false).toArray
 
 proc main() =
@@ -31,7 +31,7 @@ proc main() =
         proc(n: int): (Array, seq[Value]) =
           var vals = newSeq[Value](n)
           for i in 0 ..< n:
-            vals[i] = toValue(int32(i and 0x3f))
+            vals[i] = toValue(int32(i and valueMask))
           (intArray(0), vals),
         proc(d: (Array, seq[Value])) =
           keep fromValues(d[0], d[1]).len)
@@ -40,15 +40,6 @@ proc main() =
         proc(a: Array) =
           for i in 0 ..< a.len:
             keep valueAt(a, i).intVal)
-  bench("arrayValues", sizeList,
-        proc(n: int): (Array, seq[Value]) =
-          var vals = newSeq[Value](n)
-          for i in 0 ..< n:
-            vals[i] = toValue(int32(i and 0x3f))
-          (intArray(0), vals),
-        proc(d: (Array, seq[Value])) =
-          keep arrayValues(d[0], d[1]).len)
-  keep sinkValue()
   finish()
 
 when isMainModule:

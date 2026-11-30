@@ -40,11 +40,6 @@ proc unionFromValue*(tmpl: Array, typeId: int8, v: Value): Array
   ## sparse pads every other member with a null. Raises `ValueError` when the
   ## id is not declared.
 
-proc arrayValues*(tmpl: Array, vals: openArray[Value]): Array {.inline.} =
-  ## `fromValues` under a name usable from the family files (array.nim's
-  ## `add` is not visible here: it imports this module).
-  ## fromValues(tmpl, vals)
-
 proc appendValues*(a: var Array, vals: openArray[Value]) =
   ## Appends `vals` to `a`, coercing each payload to `a`'s type.
   ## Raises `ValueError` when a value is incompatible or out of range.
@@ -94,31 +89,43 @@ proc bitCount(a: Array, start, n: int): int =
     return 0
   countClearBits(a.buffers[0].dataPtr, start, n)
 
+proc prepareValidity(dst: var Array, nullsInSrc: int): bool =
+  ## Materializes `dst`'s bitmap when the edit needs one; true when the
+  ## inserted validity bits must be spliced.
+  result = nullsInSrc > 0 or dst.nullCount > 0 or dst.buffers[0].len > 0
+  if result:
+    materializeValidity(dst)
+
+proc spliceValidity(dst: var Array, physical: int, src: Array, start,
+                    count: int) =
+  ## Inserts `src`'s validity bits for `start ..< start+count` at `physical`.
+  if src.buffers[0].len == 0:
+    insertConstBits(dst.buffers[0], dst.offset + dst.length, physical, count, true)
+  else:
+    insertBits(dst.buffers[0], dst.offset + dst.length, physical,
+               src.buffers[0].dataPtr, src.offset + start, count)
+
+proc dropValidity(dst: var Array, physical, count: int) =
+  ## Removes `count` validity bits at `physical` when `dst` has a bitmap.
+  if dst.buffers[0].len > 0:
+    deleteBits(dst.buffers[0], dst.offset + dst.length, physical, count)
+
 # --- raw fixed-width payload copy ------------------------------------------
 
 proc kindIntPayload(k: DataTypeKind): bool =
-  k in {dtInt8, dtInt16, dtInt32, dtInt64, dtUInt8, dtUInt16, dtUInt32,
-        dtUInt64, dtDateDays, dtDateMilliseconds, dtTimestampSeconds,
-        dtTimestampMilliseconds, dtTimestampMicroseconds, dtTimestampNanoseconds,
-        dtTimeSeconds, dtTimeMilliseconds, dtTimeMicroseconds,
-        dtTimeNanoseconds, dtDurationSeconds, dtDurationMilliseconds,
-        dtDurationMicroseconds, dtDurationNanoseconds, dtIntervalMonths}
+  k in signedIntKinds + unsignedIntKinds + intTemporalKinds
 
 proc kindUIntPayload(k: DataTypeKind): bool =
-  k in {dtUInt8, dtUInt16, dtUInt32, dtUInt64}
+  k in unsignedIntKinds
 
 proc kindFloatPayload(k: DataTypeKind): bool =
-  k in {dtFloat16, dtFloat32, dtFloat64}
+  k in floatKinds
 
 proc kindBinaryPayload(k: DataTypeKind): bool =
-  k in {dtString, dtLargeString, dtStringView, dtBinary, dtLargeBinary,
-        dtBinaryView, dtFixedSizeBinary}
+  k in varBinaryKinds + viewKinds + {dtFixedSizeBinary}
 
 proc kindDecimalPayload(k: DataTypeKind): bool =
-  k in {dtDecimal32, dtDecimal64, dtDecimal128, dtDecimal256}
-
-proc kindListPayload(k: DataTypeKind): bool =
-  k in {dtList, dtLargeList, dtListView, dtLargeListView, dtFixedSizeList}
+  k in decimalKinds
 
 proc payloadCompatible(target: DataTypeKind, v: Value): bool =
   ## Whether `v` can be stored in an array of kind `target`, ignoring ranges.
@@ -128,13 +135,8 @@ proc payloadCompatible(target: DataTypeKind, v: Value): bool =
   # integer Value, and a float Value as long as it is integral and in range
   # (checked by the writer). This matches Arrow's C++ `Cast` behaviour for
   # scalar writes and avoids surprising rejections in `add`/`[]=`.
-  if target.kindIntPayload and
-      (kindIntPayload(v.kind) or kindUIntPayload(v.kind) or
-       kindFloatPayload(v.kind)):
-    return true
-  if target.kindUIntPayload and
-      (kindIntPayload(v.kind) or kindUIntPayload(v.kind) or
-       kindFloatPayload(v.kind)):
+  if (target.kindIntPayload or target.kindUIntPayload) and
+      (kindIntPayload(v.kind) or kindFloatPayload(v.kind)):
     return true
   if target == dtBool and v.kind == dtBool:
     return true
@@ -149,18 +151,13 @@ proc payloadCompatible(target: DataTypeKind, v: Value): bool =
   if target == dtIntervalMonthDayNanoseconds and
       v.kind == dtIntervalMonthDayNanoseconds:
     return true
-  if target.kindListPayload and kindListPayload(v.kind):
+  if target.isListKind and v.kind.isListKind:
     return true
   if target == dtStruct and v.kind == dtStruct:
     return true
   if target == dtMap and v.kind == dtMap:
     return true
   false
-
-proc rawInt(v: Value): int64 =
-  case v.kind
-  of dtUInt8, dtUInt16, dtUInt32, dtUInt64: int64(v.uintVal)
-  else: v.intVal
 
 proc fitsInt64(target: DataTypeKind, x: int64): bool =
   case target
@@ -196,17 +193,20 @@ proc fitsUInt64(target: DataTypeKind, u: uint64): bool =
     u <= uint64(high(int64))
   else: true
 
+const
+  int64Limit = 9.2233720368547758e18
+    ## 2^63, the first value an integer conversion must reject.
+  uint64Limit = 1.8446744073709552e19
+    ## 2^64, the first value an unsigned conversion must reject.
+
 proc rangeError(v: Value, target: DataType): ref ValueError =
   newException(ValueError,
     "value " & $v & " out of range for " & format(target))
 
-proc rescaleDecimal(v: Value, targetScale: int): Int256 =
-  var x = v.decVal
-  if v.decScale < targetScale:
-    x = mulPow10(x, targetScale - v.decScale)
-  elif v.decScale > targetScale:
-    x = divPow10(x, v.decScale - targetScale)
-  x
+proc storeError(v: Value, target: DataType): ref ValueError =
+  ## The incompatibility error every writer raises for a bad payload kind.
+  newException(ValueError,
+    "cannot store " & $v.kind & " value in " & format(target) & " array")
 
 # --- shared fixed-width write/read ------------------------------------------
 
@@ -221,22 +221,16 @@ proc writeFixedPayload(dst: var Buffer, index: int, target: DataType,
   case target.kind
   of dtBool:
     setBit(dst.dataPtr, index, v.boolVal)
-  of dtInt8, dtInt16, dtInt32, dtInt64, dtDateDays, dtDateMilliseconds,
-     dtTimestampSeconds, dtTimestampMilliseconds, dtTimestampMicroseconds,
-     dtTimestampNanoseconds, dtTimeSeconds, dtTimeMilliseconds,
-     dtTimeMicroseconds, dtTimeNanoseconds, dtDurationSeconds,
-     dtDurationMilliseconds, dtDurationMicroseconds, dtDurationNanoseconds,
-     dtIntervalMonths:
+  of signedIntKinds + intTemporalKinds:
     var x: int64
-    if v.kind in {dtUInt8, dtUInt16, dtUInt32, dtUInt64}:
+    if v.kind in unsignedIntKinds:
       if not fitsUInt64(target.kind, v.uintVal):
         raise rangeError(v, target)
       x = int64(v.uintVal)
-    elif v.kind in {dtFloat16, dtFloat32, dtFloat64}:
+    elif v.kind in floatKinds:
       # Range-check *before* converting: casting an out-of-range float to an
       # integer is undefined behaviour.
-      if v.floatVal < -9.2233720368547758e18 or
-          v.floatVal >= 9.2233720368547758e18:
+      if v.floatVal < -int64Limit or v.floatVal >= int64Limit:
         raise rangeError(v, target)
       x = int64(v.floatVal)
       if v.floatVal != float64(x):
@@ -262,16 +256,16 @@ proc writeFixedPayload(dst: var Buffer, index: int, target: DataType,
     else:
       var y = x
       copyMem(offsetPtr(dst.dataPtr, off), addr y, 8)
-  of dtUInt8, dtUInt16, dtUInt32, dtUInt64:
+  of unsignedIntKinds:
     var u: uint64
-    if v.kind in {dtUInt8, dtUInt16, dtUInt32, dtUInt64}:
+    if v.kind in unsignedIntKinds:
       if not fitsUInt64(target.kind, v.uintVal):
         raise rangeError(v, target)
       u = v.uintVal
-    elif v.kind in {dtFloat16, dtFloat32, dtFloat64}:
+    elif v.kind in floatKinds:
       # Same ordering rule as the signed case: reject out-of-range floats before
       # the conversion, then reject fractions.
-      if v.floatVal < 0 or v.floatVal >= 1.8446744073709552e19:
+      if v.floatVal < 0 or v.floatVal >= uint64Limit:
         raise rangeError(v, target)
       u = uint64(v.floatVal)
       if v.floatVal != float64(u):
@@ -306,8 +300,8 @@ proc writeFixedPayload(dst: var Buffer, index: int, target: DataType,
   of dtFloat64:
     var y = v.floatVal
     copyMem(offsetPtr(dst.dataPtr, off), addr y, 8)
-  of dtDecimal32, dtDecimal64, dtDecimal128, dtDecimal256:
-    let scaled = rescaleDecimal(v, target.scale)
+  of decimalKinds:
+    let scaled = rescale(v.decVal, v.decScale, target.scale)
     case target.kind
     of dtDecimal32:
       if scaled < toInt256(int64(low(int32))) or
@@ -340,8 +334,7 @@ proc writeFixedPayload(dst: var Buffer, index: int, target: DataType,
     if byteWidth(target) > 0:
       copyMem(offsetPtr(dst.dataPtr, off), unsafeAddr v.bytesVal[0], byteWidth(target))
   else:
-    raise newException(ValueError,
-      "cannot store " & $v.kind & " value in " & format(target) & " array")
+    raise storeError(v, target)  # LCOV_EXCL_LINE incompatible-payload message
 
 proc readFixedPayload(a: Array, physical: int): Value =
   let target = a.dtype
@@ -504,27 +497,28 @@ include saezh/ops/runend
 
 # --- dispatcher -------------------------------------------------------------
 
+proc dictionaryValueAt(a: Array, i: int): Value =
+  ## Decoded dictionary value at logical `i`; a null key or null entry is null.
+  let key = readFixedKey(a, i)
+  if key < 0:
+    return nullValue()
+  if key >= a.dict[0].len:
+    raise newException(ValueError, "dictionary key out of range")
+  valueAt(a.dict[0], key)
+
 proc isNullAt*(a: Array, i: int): bool {.inline.} =
   ## Dispatches per kind; see the forward declaration for semantics.
   checkIndex(a, i)
   case a.dtype.kind
   of dtNull:
     true
-  of dtSparseUnion, dtDenseUnion:
+  of unionKinds:
     unionIsNullAt(a, i)
   of dtRunEndEncoded:
     runEndIsNullAt(a, i)
   else:
     if a.isDictionary:
-      let key = readFixedKey(a, i)
-      if key < 0:
-        return true
-      if key >= a.dict[0].len:
-        raise newException(ValueError, "dictionary key out of range")
-      let v = valueAt(a.dict[0], key)
-      if v.kind == dtNull:
-        return true
-      return false
+      return dictionaryValueAt(a, i).kind == dtNull
     not validityAt(a, a.offset + i)
 
 proc valueAt*(a: Array, i: int): Value =
@@ -533,37 +527,21 @@ proc valueAt*(a: Array, i: int): Value =
   case a.dtype.kind
   of dtNull:
     nullValue()
-  of dtSparseUnion, dtDenseUnion:
+  of unionKinds:
     unionValueAt(a, i)
   of dtRunEndEncoded:
     runEndValueAt(a, i)
-  of dtBool, dtUInt8, dtInt8, dtUInt16, dtInt16, dtUInt32, dtInt32,
-     dtUInt64, dtInt64, dtFloat16, dtFloat32, dtFloat64, dtDateDays,
-     dtDateMilliseconds, dtTimestampSeconds, dtTimestampMilliseconds,
-     dtTimestampMicroseconds, dtTimestampNanoseconds, dtTimeSeconds,
-     dtTimeMilliseconds, dtTimeMicroseconds, dtTimeNanoseconds,
-     dtDurationSeconds, dtDurationMilliseconds, dtDurationMicroseconds,
-     dtDurationNanoseconds, dtIntervalMonths, dtIntervalDaysTime,
-     dtIntervalMonthDayNanoseconds, dtDecimal32, dtDecimal64, dtDecimal128,
-     dtDecimal256, dtFixedSizeBinary:
+  of primitiveKinds:
     if a.isDictionary:
-      let key = readFixedKey(a, i)
-      if key < 0:
-        return nullValue()
-      if key >= a.dict[0].len:
-        raise newException(ValueError, "dictionary key out of range")
-      let v = valueAt(a.dict[0], key)
-      if v.kind == dtNull:
-        return nullValue()
-      return v
+      return dictionaryValueAt(a, i)
     if not validityAt(a, a.offset + i):
       return nullValue()
     readFixedPayload(a, a.offset + i)
-  of dtString, dtLargeString, dtBinary, dtLargeBinary:
+  of varBinaryKinds:
     varBinaryValueAt(a, i)
-  of dtStringView, dtBinaryView:
+  of viewKinds:
     viewValueAt(a, i)
-  of dtList, dtLargeList, dtListView, dtLargeListView, dtFixedSizeList:
+  of listKinds:
     listValueAt(a, i)
   of dtStruct:
     structValueAt(a, i)
@@ -575,30 +553,22 @@ proc fromValues*(tmpl: Array, vals: openArray[Value]): Array =
   case tmpl.dtype.kind
   of dtNull:
     newNullFromValues(tmpl, vals)
-  of dtBool, dtUInt8, dtInt8, dtUInt16, dtInt16, dtUInt32, dtInt32,
-     dtUInt64, dtInt64, dtFloat16, dtFloat32, dtFloat64, dtDateDays,
-     dtDateMilliseconds, dtTimestampSeconds, dtTimestampMilliseconds,
-     dtTimestampMicroseconds, dtTimestampNanoseconds, dtTimeSeconds,
-     dtTimeMilliseconds, dtTimeMicroseconds, dtTimeNanoseconds,
-     dtDurationSeconds, dtDurationMilliseconds, dtDurationMicroseconds,
-     dtDurationNanoseconds, dtIntervalMonths, dtIntervalDaysTime,
-     dtIntervalMonthDayNanoseconds, dtDecimal32, dtDecimal64, dtDecimal128,
-     dtDecimal256, dtFixedSizeBinary:
+  of primitiveKinds:
     if tmpl.isDictionary:
       dictionaryFromValues(tmpl, vals)
     else:
       fixedFromValues(tmpl, vals)
-  of dtString, dtLargeString, dtBinary, dtLargeBinary:
+  of varBinaryKinds:
     varBinaryFromValues(tmpl, vals)
-  of dtStringView, dtBinaryView:
+  of viewKinds:
     viewFromValues(tmpl, vals)
-  of dtList, dtLargeList, dtListView, dtLargeListView, dtFixedSizeList:
+  of listKinds:
     listFromValues(tmpl, vals)
   of dtStruct:
     structFromValues(tmpl, vals)
   of dtMap:
     mapFromValues(tmpl, vals)
-  of dtSparseUnion, dtDenseUnion:
+  of unionKinds:
     unionFromValues(tmpl, vals)
   of dtRunEndEncoded:
     runEndFromValues(tmpl, vals)
@@ -621,30 +591,20 @@ proc insertRange*(dst: var Array, pos: int, src: Array, start, count: int) =
   case dst.dtype.kind
   of dtNull:
     insertNullRange(dst, pos, src, start, count)
-  of dtBool, dtUInt8, dtInt8, dtUInt16, dtInt16, dtUInt32, dtInt32,
-     dtUInt64, dtInt64, dtFloat16, dtFloat32, dtFloat64, dtDateDays,
-     dtDateMilliseconds, dtTimestampSeconds, dtTimestampMilliseconds,
-     dtTimestampMicroseconds, dtTimestampNanoseconds, dtTimeSeconds,
-     dtTimeMilliseconds, dtTimeMicroseconds, dtTimeNanoseconds,
-     dtDurationSeconds, dtDurationMilliseconds, dtDurationMicroseconds,
-     dtDurationNanoseconds, dtIntervalMonths, dtIntervalDaysTime,
-     dtIntervalMonthDayNanoseconds, dtDecimal32, dtDecimal64, dtDecimal128,
-     dtDecimal256, dtFixedSizeBinary:
+  of primitiveKinds:
     if dst.isDictionary:
       dictionaryInsertRange(dst, pos, src, start, count)
     else:
       fixedInsertRange(dst, pos, src, start, count)
-  of dtString, dtLargeString, dtBinary, dtLargeBinary:
+  of varBinaryKinds:
     varBinaryInsertRange(dst, pos, src, start, count)
-  of dtStringView, dtBinaryView:
+  of viewKinds:
     viewInsertRange(dst, pos, src, start, count)
-  of dtList, dtLargeList, dtListView, dtLargeListView, dtFixedSizeList:
+  of listKinds + {dtMap}:
     listInsertRange(dst, pos, src, start, count)
   of dtStruct:
     structInsertRange(dst, pos, src, start, count)
-  of dtMap:
-    mapInsertRange(dst, pos, src, start, count)
-  of dtSparseUnion, dtDenseUnion:
+  of unionKinds:
     unionInsertRange(dst, pos, src, start, count)
   of dtRunEndEncoded:
     runEndInsertRange(dst, pos, src, start, count)
@@ -661,30 +621,20 @@ proc deleteRange*(dst: var Array, start, count: int) =
   case dst.dtype.kind
   of dtNull:
     deleteNullRange(dst, start, count)
-  of dtBool, dtUInt8, dtInt8, dtUInt16, dtInt16, dtUInt32, dtInt32,
-     dtUInt64, dtInt64, dtFloat16, dtFloat32, dtFloat64, dtDateDays,
-     dtDateMilliseconds, dtTimestampSeconds, dtTimestampMilliseconds,
-     dtTimestampMicroseconds, dtTimestampNanoseconds, dtTimeSeconds,
-     dtTimeMilliseconds, dtTimeMicroseconds, dtTimeNanoseconds,
-     dtDurationSeconds, dtDurationMilliseconds, dtDurationMicroseconds,
-     dtDurationNanoseconds, dtIntervalMonths, dtIntervalDaysTime,
-     dtIntervalMonthDayNanoseconds, dtDecimal32, dtDecimal64, dtDecimal128,
-     dtDecimal256, dtFixedSizeBinary:
+  of primitiveKinds:
     if dst.isDictionary:
       dictionaryDeleteRange(dst, start, count)
     else:
       fixedDeleteRange(dst, start, count)
-  of dtString, dtLargeString, dtBinary, dtLargeBinary:
+  of varBinaryKinds:
     varBinaryDeleteRange(dst, start, count)
-  of dtStringView, dtBinaryView:
+  of viewKinds:
     viewDeleteRange(dst, start, count)
-  of dtList, dtLargeList, dtListView, dtLargeListView, dtFixedSizeList:
+  of listKinds + {dtMap}:
     listDeleteRange(dst, start, count)
   of dtStruct:
     structDeleteRange(dst, start, count)
-  of dtMap:
-    mapDeleteRange(dst, start, count)
-  of dtSparseUnion, dtDenseUnion:
+  of unionKinds:
     unionDeleteRange(dst, start, count)
   of dtRunEndEncoded:
     runEndDeleteRange(dst, start, count)
@@ -696,7 +646,7 @@ proc equalArrays*(a, b: Array): bool =
   if a.nullCount != b.nullCount:
     return false
   # Fast path: fixed-width payloads compare byte-wise per element.
-  if (a.dtype.kind.isPrimitiveKind or a.dtype.kind == dtBool) and
+  if a.dtype.kind.isPrimitiveKind and
       not a.isDictionary and not b.isDictionary:
     let w = if a.dtype.kind == dtBool: 1 else: byteWidth(a.dtype)
     for i in 0 ..< a.len:

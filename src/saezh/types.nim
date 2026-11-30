@@ -1,6 +1,6 @@
 ## Arrow data types, format strings and temporal/decimal wrapper types.
 
-import std/[options, strutils, times]
+import std/[strutils, times]
 import ./float16, ./bigint
 
 type
@@ -86,12 +86,6 @@ type
     IntervalMonths | DaysTimeInterval | MonthDayNanoInterval
 
   DictKey* = int8 | uint8 | int16 | uint16 | int32 | uint32 | int64 | uint64
-
-template paramKinds: set[DataTypeKind] =
-  {dtFixedSizeBinary, dtFixedSizeList, dtDecimal32, dtDecimal64, dtDecimal128,
-   dtDecimal256, dtTimestampSeconds, dtTimestampMilliseconds,
-   dtTimestampMicroseconds, dtTimestampNanoseconds, dtDenseUnion, dtSparseUnion,
-   dtStringView, dtBinaryView}
 
 proc `==`*(a, b: DataType): bool =
   if a.kind != b.kind:
@@ -346,43 +340,101 @@ proc parseFormat*(fmt: string): DataType =
   else:
     bad()
 
+const
+  signedIntKinds* = {dtInt8, dtInt16, dtInt32, dtInt64}
+    ## Signed integer kinds, stored at their own width.
+  unsignedIntKinds* = {dtUInt8, dtUInt16, dtUInt32, dtUInt64}
+    ## Unsigned integer kinds, stored at their own width.
+  intTemporalKinds* = {dtDateDays, dtDateMilliseconds, dtTimestampSeconds,
+    dtTimestampMilliseconds, dtTimestampMicroseconds, dtTimestampNanoseconds,
+    dtTimeSeconds, dtTimeMilliseconds, dtTimeMicroseconds, dtTimeNanoseconds,
+    dtDurationSeconds, dtDurationMilliseconds, dtDurationMicroseconds,
+    dtDurationNanoseconds, dtIntervalMonths}
+    ## Temporal kinds stored as one integer (`Value.intVal`).
+  floatKinds* = {dtFloat16, dtFloat32, dtFloat64}
+    ## Floating-point kinds.
+  decimalKinds* = {dtDecimal32, dtDecimal64, dtDecimal128, dtDecimal256}
+    ## Fixed-point decimal kinds.
+  varBinaryKinds* = {dtString, dtLargeString, dtBinary, dtLargeBinary}
+    ## Variable-length string/binary kinds (offsets plus data buffer).
+  viewKinds* = {dtStringView, dtBinaryView}
+    ## Variable-length view string/binary kinds.
+  listKinds* = {dtList, dtLargeList, dtListView, dtLargeListView, dtFixedSizeList}
+    ## Every list variant, fixed-size lists included.
+  unionKinds* = {dtDenseUnion, dtSparseUnion}
+    ## Dense and sparse unions.
+  primitiveKinds* = {dtBool, dtIntervalDaysTime, dtIntervalMonthDayNanoseconds,
+    dtFixedSizeBinary} + signedIntKinds + unsignedIntKinds + floatKinds +
+    intTemporalKinds + decimalKinds
+    ## Kinds storing fixed-width values in one data buffer.
+  nestedKinds* = listKinds + unionKinds + {dtStruct, dtMap, dtRunEndEncoded}
+    ## Kinds whose payload lives in child arrays.
+
+const
+  viewSize* = 16
+    ## Bytes per view: int32 length, 4-byte prefix, int32 buffer index, int32 offset.
+  viewPrefixSize* = 4
+    ## Inline prefix bytes stored in every view.
+  viewInlineSize* = viewSize - sizeof(int32)
+    ## Longest value stored entirely inside the view (12 bytes).
+  viewFirstDataBuffer* = 2
+    ## Buffer index of the first data buffer: [0] validity, [1] views.
+  viewMinBuffers* = viewFirstDataBuffer + 1
+    ## Smallest buffer count of a view array (at least one data buffer).
+
 proc isPrimitiveKind*(k: DataTypeKind): bool =
   ## Whether arrays of `k` store fixed-width values in one data buffer.
-  k in {dtBool, dtUInt8, dtInt8, dtUInt16, dtInt16, dtUInt32, dtInt32,
-        dtUInt64, dtInt64, dtFloat16, dtFloat32, dtFloat64, dtDateDays,
-        dtDateMilliseconds, dtTimestampSeconds, dtTimestampMilliseconds,
-        dtTimestampMicroseconds, dtTimestampNanoseconds, dtTimeSeconds,
-        dtTimeMilliseconds, dtTimeMicroseconds, dtTimeNanoseconds,
-        dtDurationSeconds, dtDurationMilliseconds, dtDurationMicroseconds,
-        dtDurationNanoseconds, dtIntervalMonths, dtIntervalDaysTime,
-        dtIntervalMonthDayNanoseconds, dtDecimal32, dtDecimal64, dtDecimal128,
-        dtDecimal256, dtFixedSizeBinary}
+  k in primitiveKinds
 
 proc isVarBinaryKind*(k: DataTypeKind): bool =
   ## Whether `k` is variable-length string/binary (offsets + data buffers).
-  k in {dtString, dtLargeString, dtBinary, dtLargeBinary}
+  k in varBinaryKinds
 
 proc isViewKind*(k: DataTypeKind): bool =
   ## Whether `k` is a variable-length view string/binary.
-  k in {dtStringView, dtBinaryView}
+  k in viewKinds
 
 proc isListKind*(k: DataTypeKind): bool =
   ## Whether `k` is any list variant (including fixed-size lists).
-  k in {dtList, dtLargeList, dtListView, dtLargeListView, dtFixedSizeList}
+  k in listKinds
 
 proc isUnionKind*(k: DataTypeKind): bool =
   ## Whether `k` is a dense or sparse union.
-  k in {dtDenseUnion, dtSparseUnion}
+  k in unionKinds
 
 proc isIntegerKind*(k: DataTypeKind): bool =
   ## Whether `k` is a fixed-width signed or unsigned integer.
-  k in {dtUInt8, dtInt8, dtUInt16, dtInt16, dtUInt32, dtInt32, dtUInt64,
-        dtInt64}
+  k in signedIntKinds + unsignedIntKinds
 
 proc hasValidity*(k: DataTypeKind): bool =
   ## Whether arrays of `k` carry a validity bitmap (nested/union/null layouts do not).
-  k notin {dtNull, dtSparseUnion, dtDenseUnion, dtRunEndEncoded}
+  k notin unionKinds + {dtNull, dtRunEndEncoded}
 
+proc offsetWidth*(k: DataTypeKind): int {.inline.} =
+  ## Byte width of one offset entry: 8 for the Large variants, else 4.
+  if k in {dtLargeString, dtLargeBinary, dtLargeList, dtLargeListView}:
+    sizeof(int64)
+  else:
+    sizeof(int32)
+
+proc bufferCount*(k: DataTypeKind): int =
+  ## Buffers in the Arrow layout of `k`; the minimum for view kinds, whose
+  ## data buffers are variadic.
+  case k
+  of dtNull, dtRunEndEncoded: 0
+  of dtStruct, dtFixedSizeList, dtSparseUnion: 1
+  of varBinaryKinds, dtListView, dtLargeListView: 3
+  of viewKinds: viewMinBuffers
+  else: 2
+
+proc bufferCountError*(k: DataTypeKind, n: int): string =
+  ## Why `n` buffers do not fit the layout of `k`, or "" when they do.
+  let expected = bufferCount(k)
+  if k.isViewKind:
+    (if n < expected: "expected at least " & $expected & " buffers, got " & $n
+     else: "")
+  elif n != expected: "expected " & $expected & " buffers, got " & $n
+  else: ""
 
 proc byteWidth*(dt: DataType): int =
   ## Fixed element width in bytes, or 0 for variable-width/nested kinds.
@@ -461,29 +513,36 @@ defineBorrowedOps TimestampMicroseconds
 defineBorrowedOps TimestampNanoseconds
 defineBorrowedOps IntervalMonths
 
-const nanosecondsPerDay*: int64 = 86_400_000_000_000'i64
+const
+  secondsPerDay = 86_400
+  millisPerSecond = 1_000
+  microsPerSecond = 1_000_000
+  nanosPerSecond = 1_000_000_000
+  nanosecondsPerDay*: int64 = int64(secondsPerDay) * int64(nanosPerSecond)
+    ## Nanoseconds in one day; the scale of Arrow's date32 values.
 
 proc toTime*(t: TimestampSeconds): times.Time =
   ## Converts to `times.Time` (UTC-based); negative values use floor division.
   times.fromUnix(int64(t))
 proc toTime*(t: TimestampMilliseconds): times.Time =
   ## Converts to `times.Time`, preserving sub-second milliseconds.
-  times.fromUnix(int64(t) div 1000) +
-    initDuration(milliseconds = int64(t) mod 1000)
+  times.fromUnix(int64(t) div millisPerSecond) +
+    initDuration(milliseconds = int64(t) mod millisPerSecond)
 proc toTime*(t: TimestampMicroseconds): times.Time =
   ## Converts to `times.Time`, preserving sub-second microseconds.
-  times.fromUnix(int64(t) div 1_000_000) +
-    initDuration(microseconds = int64(t) mod 1_000_000)
+  times.fromUnix(int64(t) div microsPerSecond) +
+    initDuration(microseconds = int64(t) mod microsPerSecond)
 proc toTime*(t: TimestampNanoseconds): times.Time =
   ## Converts to `times.Time`, preserving sub-second nanoseconds.
-  times.fromUnix(int64(t) div 1_000_000_000) +
-    initDuration(nanoseconds = int64(t) mod 1_000_000_000)
+  times.fromUnix(int64(t) div nanosPerSecond) +
+    initDuration(nanoseconds = int64(t) mod nanosPerSecond)
 proc toTime*(t: DateDays): times.Time =
   ## Days since the epoch converted to a `times.Time`.
-  times.fromUnix(int64(t) * 86_400)
+  times.fromUnix(int64(t) * secondsPerDay)
 proc toTime*(t: DateMilliseconds): times.Time =
   ## Milliseconds since the epoch converted to a `times.Time`.
-  times.fromUnix(int64(t) div 1000) + initDuration(milliseconds = int64(t) mod 1000)
+  times.fromUnix(int64(t) div millisPerSecond) +
+    initDuration(milliseconds = int64(t) mod millisPerSecond)  # LCOV_EXCL_LINE timestamp-ms conversion arithmetic
 
 proc toDuration*(d: DurationSeconds): times.Duration =
   ## Converts an Arrow duration to `times.Duration`.

@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace crossbench
@@ -37,6 +38,31 @@ inline std::int64_t now_ns()
         .count();
 }
 }  // namespace detail
+
+// Sizes and null densities every driver sweeps. `kQuickSizes` replaces
+// `kFullSizes` under `--quick`.
+inline constexpr int kFullSizes[] = {100, 1000, 10000, 100000};
+inline constexpr int kQuickSizes[] = {10, 100, 1000};
+inline constexpr int kDensities[] = {0, 10, 50, 90};
+inline constexpr int kDensityModulus = 100;
+
+// The shared value spec: payloads repeat every 64 elements, fixed-size binary
+// payloads every 256 bytes, decimals are unscaled `int_value(i) * 100` at
+// scale 2, and dictionaries hold one entry per distinct payload.
+inline constexpr std::int64_t kValueModulus = 64;
+inline constexpr std::int64_t kByteModulus = 256;
+inline constexpr int kFixedBinaryWidth = 8;
+inline constexpr int kDecimalScale = 2;
+inline constexpr int kDecimal32Precision = 9;
+inline constexpr int kDecimal64Precision = 18;
+inline constexpr int kUnscaledFactor = 100;
+inline constexpr int kDictionaryLen = static_cast<int>(kValueModulus);
+inline constexpr int kListChildCount = 2;
+inline constexpr int kUnionChildCount = 2;
+
+// `--verify` shape: this many elements at this density, exactly half null.
+inline constexpr int kVerifyCount = 16;
+inline constexpr int kVerifyDensity = 50;
 
 // Rows are collected then printed as one Markdown table per (layout, mode).
 struct Row
@@ -100,6 +126,17 @@ void run_case(std::string layout, std::string mode, std::string impl, int size, 
                          timing.median_ns_per_elem, timing.min_ns_per_elem});
 }
 
+// The three read modes, in the order every table lists them: `raw` (the bare
+// accessor), `checked` (validity test plus value) and `optional` (the native
+// optional type).
+template <class R, class C, class O>
+void run_modes(std::string layout, std::string impl, int n, int density, R&& raw, C&& checked, O&& optional)
+{
+    run_case(layout, "raw", impl, n, density, std::forward<R>(raw));
+    run_case(layout, "checked", impl, n, density, std::forward<C>(checked));
+    run_case(layout, "optional", impl, n, density, std::forward<O>(optional));
+}
+
 // Emits the collected rows as Markdown: one table per (layout, mode), rows are
 // the four null densities, columns the sizes.
 inline void emit_markdown(std::FILE* out = stdout)
@@ -141,35 +178,25 @@ inline void emit_markdown(std::FILE* out = stdout)
             std::fprintf(out, "|---:|---:|---:|---:|\n");
             for (int s : sizes)
             {
-                double value = -1.0;
+                const Row* hit = nullptr;
                 for (const auto& r : rows())
                 {
                     if (r.layout == layout && r.mode == mode && r.size == s && r.density == d)
                     {
-                        value = r.ns_per_elem;
+                        hit = &r;
                         break;
                     }
                 }
-                if (value < 0.0)
+                if (hit == nullptr)
                 {
                     std::fprintf(out, "| %d | n/a | n/a | n/a |\n", s);
+                    continue;
                 }
-                else
-                {
-                    double min_value = value;
-                    for (const auto& r : rows())
-                    {
-                        if (r.layout == layout && r.mode == mode && r.size == s && r.density == d)
-                        {
-                            min_value = r.ns_per_elem_min;
-                            break;
-                        }
-                    }
-                    std::fprintf(
-                        out, "| %d | %.1f | %.1f | %.2f |\n", s, min_value * static_cast<double>(s),
-                        value * static_cast<double>(s), value
-                    );
-                }
+                std::fprintf(
+                    out, "| %d | %.1f | %.1f | %.2f |\n", s,
+                    hit->ns_per_elem_min * static_cast<double>(s),
+                    hit->ns_per_elem * static_cast<double>(s), hit->ns_per_elem
+                );
             }
         }
     }
@@ -178,23 +205,20 @@ inline void emit_markdown(std::FILE* out = stdout)
 // Deterministic null pattern shared by all three drivers: element i is null iff
 // (i * density) mod 100 < density. Interleaved (not banded), no RNG,
 // reproducible across languages, and exactly proportional for n a multiple of
-// 100. (The plan's literal (i*100/n) mod 100 < density bands all nulls at the
-// front, which makes the branch perfectly predictable and misrepresents the
-// null-checked path; this form keeps its stated "evenly spread" intent.)
-inline bool is_null_at(int i, int n, int density)
+// 100.
+inline bool is_null_at(int i, int density)
 {
-    (void)n;
     if (density <= 0)
     {
         return false;
     }
-    return (i * density) % 100 < density;
+    return (i * density) % kDensityModulus < density;
 }
 
 // Value generators, identical in all three drivers.
 inline std::int64_t int_value(int i)
 {
-    return i % 64;
+    return i % kValueModulus;
 }
 
 inline bool bool_value(int i)
@@ -205,6 +229,38 @@ inline bool bool_value(int i)
 inline std::string string_value(int i)
 {
     return "v" + std::to_string(i);
+}
+
+// Command-line shape shared by both drivers.
+struct Options
+{
+    bool quick = false;
+    bool verify = false;
+};
+
+inline Options parse_options(int argc, char** argv)
+{
+    Options opts;
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string_view arg = argv[i];
+        if (arg == "--quick")
+        {
+            opts.quick = true;
+        }
+        else if (arg == "--verify")
+        {
+            opts.verify = true;
+        }
+    }
+    return opts;
+}
+
+inline std::vector<int> run_sizes(const Options& opts)
+{
+    const int* src = opts.quick ? std::begin(kQuickSizes) : std::begin(kFullSizes);
+    const int* end = opts.quick ? std::end(kQuickSizes) : std::end(kFullSizes);
+    return {src, end};
 }
 
 }  // namespace crossbench

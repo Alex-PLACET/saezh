@@ -8,21 +8,14 @@ proc newFixedSizeBinaryArray*(values: openArray[seq[byte]], byteWidth: int,
   ## Raises `ValueError` on a width mismatch or a validity length mismatch.
   checkValidity(validity, values.len)
   var data = newBuffer(values.len * byteWidth)
-  var nulls = 0
   for i, v in values:
     if v.len != byteWidth:
       raise newException(ValueError,
         "value of length " & $v.len & " does not match byte width " & $byteWidth)
-    if byteWidth > 0 and v.len > 0:
+    if byteWidth > 0:
       copyMem(offsetPtr(data.dataPtr, i * byteWidth), unsafeAddr v[0], byteWidth)
-  if validity.len > 0:
-    for v in validity:
-      if not v:
-        inc nulls
-  var bufs = @[if nulls > 0: packBits(validity) else: newBuffer(0), data]
+  var bufs = @[packValidity(validity), data]
   result.base = newArrayFromBuffers(parseFormat("w:" & $byteWidth), values.len, bufs)
-  if nullable:
-    result.base.flags = {afNullable}
   result = withSchema(result, name, metadata, nullable)
 
 proc newFixedSizeBinaryArray*(values: openArray[Option[seq[byte]]],
@@ -48,8 +41,6 @@ proc newFixedSizeBinaryArray*(data: sink Buffer, byteWidth: int, length: int,
   ## byteWidth` bytes.
   var bufs = @[validity, data]
   result.base = newArrayFromBuffers(parseFormat("w:" & $byteWidth), length, bufs)
-  if nullable:
-    result.base.flags = {afNullable}
   result = withSchema(result, name, metadata, nullable)
 
 proc byteWidth*(a: FixedSizeBinaryArray): int =
@@ -72,10 +63,6 @@ proc `[]`*(a: FixedSizeBinaryArray, i: int): Option[seq[byte]] =
     none(seq[byte])
   else:
     some(readBytes(a, i))
-
-proc `[]`*(a: FixedSizeBinaryArray, i: BackwardsIndex): Option[seq[byte]] =
-  ## Indexes from the end.
-  a[a.base.len - int(i)]
 
 template bytesAt*(a: FixedSizeBinaryArray, i: int): untyped =
   ## Zero-copy `openArray[byte]` view of element `i`'s `byteWidth` bytes.
@@ -134,7 +121,8 @@ proc appendFixedBinary(a: var FixedSizeBinaryArray, v: Option[seq[byte]]) =
   let physical = a.base.offset + a.base.len
   if v.isNone or a.base.nullCount > 0 or a.base.buffers[0].len > 0:
     materializeValidity(a.base)
-    a.base.buffers[0].setLen(max((physical + 8) shr 3, a.base.buffers[0].len))
+    a.base.buffers[0].setLen(max(bytesForBits(physical + 1),
+                                  a.base.buffers[0].len))
     setBit(a.base.buffers[0].dataPtr, physical, v.isSome)
   if v.isNone:
     inc a.base.nullCount
@@ -168,10 +156,7 @@ proc add*(a: var FixedSizeBinaryArray, vals: openArray[Option[seq[byte]]]) =
 
 proc add*(a: var FixedSizeBinaryArray, vals: openArray[seq[byte]]) =
   ## Appends several non-null values, all of `byteWidth` bytes.
-  var opts = newSeq[Option[seq[byte]]](vals.len)
-  for i, v in vals:
-    opts[i] = some(v)
-  a.add(opts)
+  a.add(asOptions(vals))
 
 proc insert*(a: var FixedSizeBinaryArray, v: Option[seq[byte]], i: int) =
   ## Inserts one optional value before index `i`.
@@ -194,47 +179,11 @@ proc insert*(a: var FixedSizeBinaryArray, vals: openArray[Option[seq[byte]]],
 
 proc insert*(a: var FixedSizeBinaryArray, vals: openArray[seq[byte]], i: int) =
   ## Inserts several non-null values before index `i`.
-  var opts = newSeq[Option[seq[byte]]](vals.len)
-  for j, v in vals:
-    opts[j] = some(v)
-  a.insert(opts, i)
-
-proc delete*(a: var FixedSizeBinaryArray, i: int) =
-  ## Removes element `i`; raises `IndexDefect` when out of range.
-  checkIndex(a.base, i)
-  deleteRange(a.base, i, 1)
-
-proc delete*(a: var FixedSizeBinaryArray, s: Slice[int]) =
-  ## Removes the inclusive slice `s`; raises `IndexDefect` when out of bounds.
-  if s.b >= a.base.len or s.a < 0:
-    raise newException(IndexDefect,
-      "index " & $s.b & " not in 0 ..< " & $a.base.len)
-  let count = s.b - s.a + 1
-  if count > 0:
-    deleteRange(a.base, s.a, count)
+  a.insert(asOptions(vals), i)
 
 proc setLen*(a: var FixedSizeBinaryArray, n: int,
              fill: Option[seq[byte]] = none(seq[byte])) =
   ## Resizes to `n`, growing with `fill` (null by default).
   ##
   ## Raises `ValueError` for a negative length or a wrong fill width.
-  if n < 0:
-    raise newException(ValueError, "negative length")
-  if n < a.base.len:
-    deleteRange(a.base, n, a.base.len - n)
-  elif n > a.base.len:
-    var vals = newSeq[Option[seq[byte]]](n - a.base.len)
-    for i in 0 ..< vals.len:
-      vals[i] = fill
-    a.add(vals)
-
-proc pop*(a: var FixedSizeBinaryArray): Option[seq[byte]] =
-  ## Removes and returns the last element; raises `IndexDefect` when empty.
-  if a.base.len == 0:
-    raise newException(IndexDefect, "pop from empty array")
-  result = a[a.base.len - 1]
-  deleteRange(a.base, a.base.len - 1, 1)
-
-proc `[]`*(a: FixedSizeBinaryArray, s: HSlice[int, int]): FixedSizeBinaryArray =
-  ## Zero-copy slice of the array.
-  result.base = a.base[s.a .. s.b]
+  resizeWith(a, n, fill)

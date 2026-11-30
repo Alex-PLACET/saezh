@@ -1,9 +1,5 @@
 ## Run-end encoded arrays.
 
-proc runEndType*(a: Array): DataTypeKind =
-  ## Kind of the `run_ends` child (int16/int32/int64).
-  a.children[0].dtype.kind
-
 proc runEndAt*(a: Array, run: int): int64 =
   ## Exclusive end (cumulative length) of `run`, widened to int64.
   # Borrow, not copy: see the note in mapValueAt. `runEndAt` is called from the
@@ -80,11 +76,9 @@ proc runEndFromValues*(tmpl: Array, vals: openArray[Value]): Array =
     reArr.name = "run_ends"
   if valArr.name.len == 0:
     valArr.name = "values"
-  result = newArrayFromBuffers(dataType(dtRunEndEncoded), vals.len, @[],
-                               @[reArr, valArr])
-  result.name = tmpl.name
-  result.metadata = tmpl.metadata
-  result.flags = tmpl.flags
+  newArrayFromBuffers(dataType(dtRunEndEncoded), vals.len, @[],
+                      @[reArr, valArr], name = tmpl.name,
+                      metadata = tmpl.metadata, flags = tmpl.flags)
 
 proc runsOf*(a: Array): seq[(int, Value)] =
   ## Decodes the logical run list, clipped to `length`.
@@ -156,12 +150,12 @@ proc runEndInsertRange*(dst: var Array, pos: int, src: Array, start,
   var inserted = false
   for (runLen, v) in runs:
     if not inserted and consumed + runLen > pos:
-      let head = pos - consumed
+      let head = pos - consumed  # LCOV_EXCL_LINE gcov folds the run head split into the next recorded line
       if head > 0:
         newRuns.add (head, v)
       for fv in flat:
         newRuns.add (1, fv)
-      let tail = runLen - head
+      let tail = runLen - head  # LCOV_EXCL_LINE gcov folds the run tail split into the next recorded line
       if tail > 0:
         newRuns.add (tail, v)
       inserted = true

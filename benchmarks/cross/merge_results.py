@@ -40,7 +40,7 @@ def canonical(layout):
 ROW = re.compile(r"^\|\s*(\d+)\s*\|\s*([\d.]+|n/a)\s*\|\s*([\d.]+|n/a)\s*\|\s*([\d.]+|n/a)\s*\|\s*$")
 
 
-def parse(path, impl):
+def parse(path):
     values = {}
     layout = mode = density = None
     try:
@@ -66,9 +66,9 @@ def main():
     if len(sys.argv) != 5:
         sys.exit(f"usage: {sys.argv[0]} NIM.md ARROW.md SPARROW.md OUT.md")
     nim_path, arrow_path, sparrow_path, out_path = sys.argv[1:5]
-    nim = parse(nim_path, "saezh")
-    arrow = parse(arrow_path, "arrow")
-    sparrow = parse(sparrow_path, "sparrow")
+    nim = parse(nim_path)
+    arrow = parse(arrow_path)
+    sparrow = parse(sparrow_path)
 
     keys = defaultdict(set)
     for source in (nim, arrow, sparrow):
@@ -108,11 +108,7 @@ def main():
             "and columns are array sizes. `n/a` means that implementation exposes no\n"
             "public read path for that combination.\n\n"
         )
-        seen = set()
         for layout, mode in sorted(keys, key=lambda k: (layout_rank(k[0]), k[0], mode_rank(k[1]), k[1])):
-            if (layout, mode) in seen:
-                continue
-            seen.add((layout, mode))
             for density in densities:
                 if density not in keys[(layout, mode)]:
                     continue

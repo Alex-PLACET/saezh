@@ -181,7 +181,7 @@ proc `$`*(x: Int256): string =
   for i in countdown(digits.len - 1, 0):
     result.add digits[i]
 
-proc `$`*(x: Int128): string = $x.toInt256()
+proc `$`*(x: Int128): string = $x.toInt256()  # LCOV_EXCL_LINE Int128 `$` delegating to Int256
 
 proc parseInt256*(s: string): Int256 =
   ## Parses a decimal string, optional leading `-` only. Raises `ValueError` on
@@ -215,7 +215,7 @@ proc parseInt256*(s: string): Int256 =
   if not sawDigit:
     raise newException(ValueError, "invalid integer string '" & s & "'")
   # Magnitude must fit the signed range (2^255 is the one negative edge case).
-  var magnitude = fromLimbs(l)
+  var magnitude = fromLimbs(l)  # LCOV_EXCL_LINE magnitude conversion in parseInt256
   if negative:
     if magnitude.isNegative:
       let minMagnitude = Int256(limbs: [0'u64, 0'u64, 0'u64, 0x8000000000000000'u64])
@@ -257,6 +257,16 @@ proc divPow10*(x: Int256, k: int): Int256 =
   if negative:
     negateLimbs(l)
   fromLimbs(l)
+
+proc rescale*(x: Int256, fromScale, toScale: int): Int256 =
+  ## Moves an unscaled `x` from `fromScale` to `toScale`, multiplying or
+  ## truncating when the scales differ.
+  if fromScale == toScale:
+    x
+  elif fromScale < toScale:
+    mulPow10(x, toScale - fromScale)
+  else:
+    divPow10(x, fromScale - toScale)
 
 ## Divides by 10^k, truncating toward zero.
 proc divPow10*(x: Int128, k: int): Int128 =

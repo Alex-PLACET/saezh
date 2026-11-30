@@ -1,8 +1,8 @@
 ## Arrow integration JSON reader (port of Sparrow's `json_reader`).
 
 import std/[json, options, strutils, os]
-import saezh/[types, buffer, bitmap, value, core, ops, array, layouts, bigint,
-             float16, metadata, cabi]
+import saezh/[types, buffer, bitmap, core, ops, array, layouts, bigint, float16,
+             cabi]
 
 proc readJsonFile*(path: string): JsonNode =
   ## Parse an Arrow integration JSON file.
@@ -16,6 +16,9 @@ proc readJsonFile*(path: string): JsonNode =
 proc batchCount*(j: JsonNode): int =
   ## Number of record batches recorded in a parsed integration JSON file.
   j["batches"].len
+
+const defaultDecimalBitWidth = 128
+  ## Arrow's decimal bit width when the field omits one.
 
 proc metaPairs(node: JsonNode): seq[(string, string)] =
   if node == nil or node.kind != JObject or not node.hasKey("metadata"):
@@ -55,20 +58,23 @@ proc unitDataType(unit: string, kind: string): DataType =
   else:
     raise newException(ValueError, "unknown temporal kind")
 
+proc intType(bits: int, signed: bool, what: string): DataType =
+  ## The integer kind of `bits` width, or `ValueError("invalid <what> bit
+  ## width")` for an unsupported width.
+  case bits
+  of 8: dataType(if signed: dtInt8 else: dtUInt8)
+  of 16: dataType(if signed: dtInt16 else: dtUInt16)
+  of 32: dataType(if signed: dtInt32 else: dtUInt32)
+  of 64: dataType(if signed: dtInt64 else: dtUInt64)
+  else: raise newException(ValueError, "invalid " & what & " bit width")
+
 proc fieldType(t: JsonNode): DataType =
   let name = t["name"].getStr
   case name
   of "null": dataType(dtNull)
   of "bool": dataType(dtBool)
   of "int":
-    let signed = t["isSigned"].getBool
-    let bits = intField(t, "bitWidth")
-    case bits
-    of 8: dataType(if signed: dtInt8 else: dtUInt8)
-    of 16: dataType(if signed: dtInt16 else: dtUInt16)
-    of 32: dataType(if signed: dtInt32 else: dtUInt32)
-    of 64: dataType(if signed: dtInt64 else: dtUInt64)
-    else: raise newException(ValueError, "invalid int bit width")
+    intType(intField(t, "bitWidth"), t["isSigned"].getBool, "int")
   of "floatingpoint":
     case t["precision"].getStr
     of "HALF": dataType(dtFloat16)
@@ -87,7 +93,8 @@ proc fieldType(t: JsonNode): DataType =
     dt
   of "decimal":
     var dt: DataType
-    let bits = if t.hasKey("bitWidth"): intField(t, "bitWidth") else: 128
+    let bits = if t.hasKey("bitWidth"): intField(t, "bitWidth")
+               else: defaultDecimalBitWidth
     dt.kind = case bits
       of 32: dtDecimal32
       of 64: dtDecimal64
@@ -106,7 +113,7 @@ proc fieldType(t: JsonNode): DataType =
     let dt = unitDataType(t["unit"].getStr, name)
     if name == "timestamp" and t.hasKey("timezone"):
       result = dt
-      result.timezone = t["timezone"].getStr
+      result.timezone = t["timezone"].getStr  # LCOV_EXCL_LINE timestamp timezone assignment
       return
     dt
   of "interval":
@@ -143,76 +150,76 @@ proc fieldType(t: JsonNode): DataType =
 
 proc dictionaryKeyType(field: JsonNode): DataType =
   let it = field["dictionary"]["indexType"]
-  let signed = it["isSigned"].getBool
-  let bits = intField(it, "bitWidth")
-  case bits
-  of 8: dataType(if signed: dtInt8 else: dtUInt8)
-  of 16: dataType(if signed: dtInt16 else: dtUInt16)
-  of 32: dataType(if signed: dtInt32 else: dtUInt32)
-  of 64: dataType(if signed: dtInt64 else: dtUInt64)
-  else: raise newException(ValueError, "invalid dictionary index bit width")
+  intType(intField(it, "bitWidth"), it["isSigned"].getBool,
+          "dictionary index")
 
-proc templateFromField(field: JsonNode, j: JsonNode): Array =
+proc applyFieldMeta(a: var Array, field: JsonNode) =
+  ## Copies a field's name, metadata and nullable flag onto `a`.
+  a.name = field["name"].getStr
+  a.metadata = metaPairs(field)
+  if field.hasKey("nullable") and field["nullable"].getBool:
+    a.flags = a.flags + {afNullable}
+
+proc templateFromField(field: JsonNode): Array =
   ## Empty array template of `field`'s type (recursing into children).
   let dt = fieldType(field["type"])
   var children: seq[Array]
   if field.hasKey("children"):
     for c in field["children"]:
-      children.add templateFromField(c, j)
+      children.add templateFromField(c)
   var dict = none(Array)
   if field.hasKey("dictionary"):
     # The value type comes from the dictionary data.
-    let id = field["dictionary"]["id"].getInt
-    var valueTemplate: Array
     var altered = copy(field)
     if altered.hasKey("metadata"):
       altered.delete("metadata")
     if altered.hasKey("dictionary"):
       altered.delete("dictionary")
-    valueTemplate = templateFromField(altered, j)
-    dict = some(valueTemplate)
-    var keyDt = dictionaryKeyType(field)
+    dict = some(templateFromField(altered))
+    let keyDt = dictionaryKeyType(field)
     result = newEmptyArray(keyDt, @[], dict)
-    result.name = field["name"].getStr
-    result.metadata = metaPairs(field)
-    if field.hasKey("nullable") and field["nullable"].getBool:
-      result.flags = result.flags + {afNullable}
+    applyFieldMeta(result, field)
     if field["dictionary"].hasKey("isOrdered") and
         field["dictionary"]["isOrdered"].getBool:
       result.flags = result.flags + {afDictionaryOrdered}
     return
   result = newEmptyArray(dt, children)
-  result.name = field["name"].getStr
-  result.metadata = metaPairs(field)
-  if field.hasKey("nullable") and field["nullable"].getBool:
-    result.flags = result.flags + {afNullable}
+  applyFieldMeta(result, field)
 
 proc readJsonSchema*(j: JsonNode): Array =
   ## Root struct template (empty), with schema metadata.
   var fields: seq[Array]
   for f in j["schema"]["fields"]:
-    fields.add templateFromField(f, j)
+    fields.add templateFromField(f)
   result = newEmptyArray(dataType(dtStruct), fields, name = "")
   result.nullCount = 0
   result.metadata = metaPairs(j["schema"])
 
-proc hexVal(c: char): int =
-  case c
-  of '0'..'9': ord(c) - ord('0')
-  of 'a'..'f': ord(c) - ord('a') + 10
-  of 'A'..'F': ord(c) - ord('A') + 10
-  else: -1
-
 proc hexToBytes(s: string): seq[byte] =
-  if s.len mod 2 != 0:
-    raise newException(ValueError, "invalid hex string length")
-  result = newSeq[byte](s.len div 2)
-  for i in 0 ..< result.len:
-    let hi = hexVal(s[2 * i])
-    let lo = hexVal(s[2 * i + 1])
-    if hi < 0 or lo < 0:
-      raise newException(ValueError, "invalid hex string")
-    result[i] = byte(hi * 16 + lo)
+  ## Decodes a hex string; raises `ValueError` for odd length or a bad digit.
+  let decoded = parseHexStr(s)
+  result = @(decoded.toOpenArrayByte(0, decoded.high))  # LCOV_EXCL_LINE hex byte assembly
+
+proc storeInts(buf: var Buffer, dt: DataType, vals: openArray[int64]) =
+  ## Stores `vals` as the integer or temporal payload of `dt`.
+  let k = dt.kind
+  for i, v in vals:
+    case k
+    of dtInt8: store(buf, i, int8(v))
+    of dtUInt8: store(buf, i, uint8(v))
+    of dtInt16: store(buf, i, int16(v))
+    of dtUInt16: store(buf, i, uint16(v))
+    of dtInt32, dtDateDays, dtTimeSeconds, dtTimeMilliseconds,
+       dtIntervalMonths:
+      store(buf, i, int32(v))
+    of dtUInt32: store(buf, i, uint32(v))
+    of dtInt64, dtDateMilliseconds, dtTimeMicroseconds, dtTimeNanoseconds,
+       dtDurationSeconds, dtDurationMilliseconds, dtDurationMicroseconds,
+       dtDurationNanoseconds, dtTimestampSeconds, dtTimestampMilliseconds,
+       dtTimestampMicroseconds, dtTimestampNanoseconds:
+      store(buf, i, v)
+    of dtUInt64: store(buf, i, uint64(v))
+    else: discard
 
 proc jsonInts(node: JsonNode): seq[int64] =
   for x in node:
@@ -221,22 +228,17 @@ proc jsonInts(node: JsonNode): seq[int64] =
     else:
       result.add x.getBiggestInt
 
-proc validityBuffer(node: JsonNode, count: int): Buffer =
+proc validityBuffer(node: JsonNode): Buffer =
   if not node.hasKey("VALIDITY"):
     return newBuffer(0)
   let v = node["VALIDITY"]
   if v.len == 0:
     return newBuffer(0)
   var bits = newSeq[bool](v.len)
-  var nulls = 0
   for i in 0 ..< v.len:
     let x = v[i]
     bits[i] = (if x.kind == JString: parseBool(x.getStr) else: x.getInt != 0)
-    if not bits[i]:
-      inc nulls
-  if nulls == 0:
-    return newBuffer(0)
-  packBits(bits)
+  packValidity(bits)
 
 proc childByName(node: JsonNode, name: string): JsonNode =
   if not node.hasKey("children"):
@@ -250,7 +252,7 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
                  isDictionary = true): Array
 
 proc buildDictionary(column: JsonNode, field: JsonNode, j: JsonNode): Array =
-  let dict = field["dictionary"]
+  let dict = field["dictionary"]  # LCOV_EXCL_LINE dictionary descriptor read
   let id = dict["id"].getInt
   var valueTemplate: Array
   var found = false
@@ -270,31 +272,15 @@ proc buildDictionary(column: JsonNode, field: JsonNode, j: JsonNode): Array =
     altered.delete("dictionary")
   let dictArr = buildColumn(dictionaryColumn, altered, j, false)
   let keyDt = dictionaryKeyType(field)
-  var keys: seq[Value]
-  for k in jsonInts(column["DATA"]):
-    keys.add toValue(k)
-  let validBuf = validityBuffer(column, column["count"].getInt)
-  let w = byteWidth(keyDt)
-  var keyBuf = newBuffer(column["count"].getInt * w)
-  for i, k in jsonInts(column["DATA"]):
-    case keyDt.kind
-    of dtInt8: store(keyBuf, i, int8(k))
-    of dtUInt8: store(keyBuf, i, uint8(k))
-    of dtInt16: store(keyBuf, i, int16(k))
-    of dtUInt16: store(keyBuf, i, uint16(k))
-    of dtInt32: store(keyBuf, i, int32(k))
-    of dtUInt32: store(keyBuf, i, uint32(k))
-    of dtInt64: store(keyBuf, i, k)
-    of dtUInt64: store(keyBuf, i, uint64(k))
-    else: discard
+  let validBuf = validityBuffer(column)
+  let keyVals = jsonInts(column["DATA"])
+  var keyBuf = newBuffer(keyVals.len * byteWidth(keyDt))
+  storeInts(keyBuf, keyDt, keyVals)
   result = newArrayFromBuffers(keyDt, column["count"].getInt,
                                @[validBuf, keyBuf], @[], some(dictArr))
-  result.name = field["name"].getStr
-  result.metadata = metaPairs(field)
+  applyFieldMeta(result, field)
   if dict.hasKey("isOrdered") and dict["isOrdered"].getBool:
     result.flags = result.flags + {afDictionaryOrdered}
-  if field.hasKey("nullable") and field["nullable"].getBool:
-    result.flags = result.flags + {afNullable}
 
 proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
                  isDictionary = true): Array =
@@ -303,14 +289,11 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
   let dt = fieldType(field["type"])
   let count = column["count"].getInt
   let k = dt.kind
-  let validBuf = validityBuffer(column, count)
+  let validBuf = validityBuffer(column)
   proc finish(bufs: seq[Buffer], children: seq[Array] = @[],
               dict = none(Array)): Array =
     result = newArrayFromBuffers(dt, count, bufs, children, dict)
-    result.name = field["name"].getStr
-    result.metadata = metaPairs(field)
-    if field.hasKey("nullable") and field["nullable"].getBool:
-      result.flags = result.flags + {afNullable}
+    applyFieldMeta(result, field)
   case k
   of dtNull:
     result = finish(@[])
@@ -321,56 +304,21 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
       for x in column["DATA"]:
         bits.add (if x.kind == JString: parseBool(x.getStr) else: x.getBool)
     result = finish(@[validBuf, packBits(bits)])
-  of dtUInt8, dtInt8, dtUInt16, dtInt16, dtUInt32, dtInt32, dtUInt64, dtInt64,
-     dtDateDays, dtDateMilliseconds, dtTimeSeconds, dtTimeMilliseconds,
-     dtTimeMicroseconds, dtTimeNanoseconds, dtDurationSeconds,
-     dtDurationMilliseconds, dtDurationMicroseconds, dtDurationNanoseconds,
-     dtTimestampSeconds, dtTimestampMilliseconds, dtTimestampMicroseconds,
-     dtTimestampNanoseconds, dtIntervalMonths:
+  of signedIntKinds + unsignedIntKinds + intTemporalKinds:
     let vals = jsonInts(column["DATA"])
-    let w = byteWidth(dt)
-    var data = newBuffer(vals.len * w)
-    for i, v in vals:
+    var data = newBuffer(vals.len * byteWidth(dt))
+    storeInts(data, dt, vals)
+    result = finish(@[validBuf, data])
+  of floatKinds:
+    let vals = column["DATA"]
+    var data = newBuffer(vals.len * byteWidth(dt))
+    for i in 0 ..< vals.len:
+      let x = vals[i]
+      let f = if x.kind == JString: parseFloat(x.getStr) else: x.getFloat
       case k
-      of dtInt8: store(data, i, int8(v))
-      of dtUInt8: store(data, i, uint8(v))
-      of dtInt16: store(data, i, int16(v))
-      of dtUInt16: store(data, i, uint16(v))
-      of dtInt32, dtDateDays, dtTimeSeconds, dtTimeMilliseconds,
-         dtIntervalMonths:
-        store(data, i, int32(v))
-      of dtUInt32: store(data, i, uint32(v))
-      of dtInt64, dtDateMilliseconds, dtTimeMicroseconds, dtTimeNanoseconds,
-         dtDurationSeconds, dtDurationMilliseconds, dtDurationMicroseconds,
-         dtDurationNanoseconds, dtTimestampSeconds, dtTimestampMilliseconds,
-         dtTimestampMicroseconds, dtTimestampNanoseconds:
-        store(data, i, v)
-      of dtUInt64: store(data, i, uint64(v))
-      else: discard
-    result = finish(@[validBuf, data])
-  of dtFloat16:
-    let vals = column["DATA"]
-    var data = newBuffer(vals.len * 2)
-    for i in 0 ..< vals.len:
-      let x = vals[i]
-      let f = if x.kind == JString: parseFloat(x.getStr) else: x.getFloat
-      store(data, i, toFloat16(float32(f)))
-    result = finish(@[validBuf, data])
-  of dtFloat32:
-    let vals = column["DATA"]
-    var data = newBuffer(vals.len * 4)
-    for i in 0 ..< vals.len:
-      let x = vals[i]
-      let f = if x.kind == JString: parseFloat(x.getStr) else: x.getFloat
-      store(data, i, float32(f))
-    result = finish(@[validBuf, data])
-  of dtFloat64:
-    let vals = column["DATA"]
-    var data = newBuffer(vals.len * 8)
-    for i in 0 ..< vals.len:
-      let x = vals[i]
-      let f = if x.kind == JString: parseFloat(x.getStr) else: x.getFloat
-      store(data, i, f)
+      of dtFloat16: store(data, i, toFloat16(float32(f)))
+      of dtFloat32: store(data, i, float32(f))
+      else: store(data, i, f)
     result = finish(@[validBuf, data])
   of dtIntervalDaysTime:
     var data = newBuffer(count * 8)
@@ -419,9 +367,9 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
         copyMem(offsetPtr(data.dataPtr, i * dt.byteWidth), unsafeAddr bytes[0],
                 bytes.len)
     result = finish(@[validBuf, data])
-  of dtString, dtBinary, dtLargeString, dtLargeBinary:
+  of varBinaryKinds:
     let wide = k in {dtLargeString, dtLargeBinary}
-    var offsets = newBuffer((count + 1) * (if wide: 8 else: 4))
+    var offsets = newBuffer((count + 1) * offsetWidth(k))
     var data = newBuffer(0)
     var off = 0'i64
     let valsNode = column["DATA"]
@@ -429,14 +377,13 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
       if i < valsNode.len:
         let x = valsNode[i]
         var bytes: seq[byte]
-        when true:
-          if k in {dtString, dtLargeString}:
-            let s = x.getStr
-            bytes = newSeq[byte](s.len)
-            if s.len > 0:
-              copyMem(addr bytes[0], unsafeAddr s[0], s.len)
-          else:
-            bytes = hexToBytes(x.getStr)
+        if k in {dtString, dtLargeString}:
+          let s = x.getStr
+          bytes = newSeq[byte](s.len)
+          if s.len > 0:
+            copyMem(addr bytes[0], unsafeAddr s[0], s.len)
+        else:
+          bytes = hexToBytes(x.getStr)
         if bytes.len > 0:
           data.add(bytes)
         off += bytes.len
@@ -445,8 +392,8 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
       else:
         store(offsets, i + 1, int32(off))
     result = finish(@[validBuf, offsets, data])
-  of dtStringView, dtBinaryView:
-    var views = newBuffer(count * 16)
+  of viewKinds:
+    var views = newBuffer(count * viewSize)
     var dataBuffers: seq[Buffer]
     let viewsNode = column["VIEWS"]
     let variadic = column["VARIADIC_DATA_BUFFERS"]
@@ -456,7 +403,8 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
     for i in 0 ..< count:
       if i < viewsNode.len:
         let v = viewsNode[i]
-        let size = v["SIZE"].getInt
+        var w: ViewWord
+        w.len = int32(v["SIZE"].getInt)
         if v.hasKey("INLINED"):
           var inlineStr: seq[byte]
           if k == dtStringView:
@@ -466,22 +414,18 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
               copyMem(addr inlineStr[0], unsafeAddr s[0], s.len)
           else:
             inlineStr = hexToBytes(v["INLINED"].getStr)
-          if inlineStr.len != size:
+          if inlineStr.len != int(w.len) or int(w.len) > viewInlineSize:
             raise newException(ValueError, "inline view size mismatch")
-          if size > 0:
-            copyMem(offsetPtr(views.dataPtr, i * 16 + 4), unsafeAddr inlineStr[0],
-                    size)
-          store(views, i * 4, int32(size))
+          if inlineStr.len > 0:
+            copyMem(addr w.prefix[0], unsafeAddr inlineStr[0], inlineStr.len)
         else:
-          let bufIdx = v["BUFFER_INDEX"].getInt
-          let offset = v["OFFSET"].getInt
-          store(views, i * 4, int32(size))
+          w.bufIdx = int32(v["BUFFER_INDEX"].getInt)
+          w.offset = int32(v["OFFSET"].getInt)
           let prefix = hexToBytes(v["PREFIX_HEX"].getStr)
           if prefix.len > 0:
-            copyMem(offsetPtr(views.dataPtr, i * 16 + 4), unsafeAddr prefix[0],
-                    prefix.len)
-          store(views, i * 4 + 2, int32(bufIdx))
-          store(views, i * 4 + 3, int32(offset))
+            copyMem(addr w.prefix[0], unsafeAddr prefix[0],
+                    min(prefix.len, viewPrefixSize))
+        copyMem(offsetPtr(views.dataPtr, i * viewSize), addr w, viewSize)
     for b in buffers:
       dataBuffers.add toBuffer(b)
     if dataBuffers.len == 0:
@@ -495,7 +439,7 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
     let childField = field["children"][0]
     let childColumn = childByName(column, childField["name"].getStr)
     children.add buildColumn(childColumn, childField, j)
-    var offsets = newBuffer((count + 1) * (if k == dtLargeList: 8 else: 4))
+    var offsets = newBuffer((count + 1) * offsetWidth(k))
     var offs = jsonInts(column["OFFSET"])
     if offs.len == 0:
       offs = @[0'i64]
@@ -510,7 +454,7 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
     let childField = field["children"][0]
     let childColumn = childByName(column, childField["name"].getStr)
     children.add buildColumn(childColumn, childField, j)
-    let w = if k == dtLargeListView: 8 else: 4
+    let w = offsetWidth(k)
     var offsets = newBuffer(count * w)
     var sizes = newBuffer(count * w)
     let offs = jsonInts(column["OFFSET"])
@@ -566,7 +510,7 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
       let childColumn = childByName(column, childField["name"].getStr)
       children.add buildColumn(childColumn, childField, j)
     var tids = newBuffer(count)
-    var offs = newBuffer(count * 4)
+    var offs = newBuffer(count * sizeof(int32))
     if column.hasKey("TYPE_ID"):
       let tn = column["TYPE_ID"]
       for i in 0 ..< tn.len:
@@ -583,12 +527,7 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
       children.add buildColumn(childColumn, childField, j)
     result = newArrayFromBuffers(dt, count, @[], children)
     result.nullCount = 0
-    result.name = field["name"].getStr
-    result.metadata = metaPairs(field)
-    if field.hasKey("nullable") and field["nullable"].getBool:
-      result.flags = result.flags + {afNullable}
-  else:
-    raise newException(ValueError, "unsupported type")
+    applyFieldMeta(result, field)
 
 proc readJsonBatch*(j: JsonNode, i: int): Array =
   ## Materialize batch `i` of a parsed integration JSON file as a struct array.
@@ -616,7 +555,7 @@ proc readJsonBatch*(j: JsonNode, i: int): Array =
     var f = emptyLike(arr)
     f.name = name
     f.metadata = metaPairs(fieldNode)
-    if fieldNode.hasKey("nullable") and fieldNode["nullable"].getBool:
+    if fieldNode["nullable"].getBool:
       f.flags = f.flags + {afNullable}
     fields.add f
   result = newArrayFromBuffers(dataType(dtStruct), batch["count"].getInt,

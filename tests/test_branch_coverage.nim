@@ -6,8 +6,6 @@ import saezh
 import saezh/ops
 import ./helpers
 
-proc arr[T](vals: openArray[T]): Array = newPrimitiveArray[T](@vals).toArray
-
 suite "Fixed payload null writes":
   ltest "null into every width writes zeros and reads back null":
     for dt in [dataType(dtInt8), dataType(dtInt16), dataType(dtInt32),

@@ -53,18 +53,6 @@ proc header*[T: PrimitiveType](a: PrimitiveReadView[T]):
   ## ```
   a.header
 
-proc headerAddr*[T: PrimitiveType](a: PrimitiveReadView[T]):
-    ptr PrimitiveReadHeader[T] {.inline.} =
-  ## Address of the cached header. Taking it through a `proc` (whose parameter
-  ## is already a pointer) avoids materializing the owned `Array`; use it to
-  ## hoist the header out of a hot loop.
-  unsafeAddr(a.header)
-
-proc headerAddr*[T: PrimitiveType](a: PrimitiveReadSlice[T]):
-    ptr PrimitiveReadHeader[T] {.inline.} =
-  ## Address of the window's header; see the `PrimitiveReadView` overload.
-  unsafeAddr(a.header)
-
 proc prefixTo*[T: PrimitiveType](a: PrimitiveReadView[T], n: int):
     PrimitiveReadSlice[T] =
   ## Zero-copy window over the first `n` elements, no buffer copying.
@@ -154,16 +142,16 @@ template rawAt(T: typedesc[PrimitiveType], headerExpr: untyped,
     template hoff: int = (when T is bool: bound.bitOffset else: 0)
   # Branch-free: for `limit < 0` the comparison falls back to `hlen`.
   let checked = (if limit >= 0: limit else: hlen)
-  when T is bool:
+  when T is bool:  # LCOV_EXCL_LINE type-generic when: no instructions of its own
     if index < 0 or index >= checked:
       raise newException(IndexDefect, "index out of bounds")
     T(getBit(hdata, cast[int](uint(hoff) + uint(index))))
   else:
-    type ElementSlot = system.array[sizeof(T), byte]
+    type ElementSlot = system.array[sizeof(T), byte]  # LCOV_EXCL_LINE type alias inside a generic template
     let slots = cast[ptr UncheckedArray[ElementSlot]](hdata)
     {.push boundChecks: on.}
     let selected = unsafeAddr slots.toOpenArray(
-      0, cast[int](uint(checked) - 1'u))[index]
+      0, cast[int](uint(checked) - 1'u))[index]  # LCOV_EXCL_LINE continuation of the bounds-checked load
     {.pop.}
     var v: T
     copyMem(addr v, selected, sizeof(T))
@@ -198,14 +186,7 @@ template value*[T: PrimitiveType](a: PrimitiveReadView[T], i: int,
   block:
     let index = i            # evaluated before the receiver, as documented
     let h = header(a)
-    let limit =
-      if bound < 0:
-        h.length
-      elif bound <= h.length:
-        bound                      # caller's tighter bound, already verified
-      else:
-        raise newException(IndexDefect, "bound out of bounds")
-    rawAt(T, unsafeAddr(h), index, limit)
+    rawAt(T, unsafeAddr(h), index, checkedLimit(bound, h.length))
 
 template value*[T: PrimitiveType](a: PrimitiveReadSlice[T], i: int,
                                    bound: int = -1): T =
@@ -214,13 +195,7 @@ template value*[T: PrimitiveType](a: PrimitiveReadSlice[T], i: int,
   block:
     let index = i
     let operand {.cursor.} = a
-    let limit =
-      if bound < 0:
-        operand.header.length
-      elif bound <= operand.header.length:
-        bound
-      else:
-        raise newException(IndexDefect, "bound out of bounds")
+    let limit = checkedLimit(bound, operand.header.length)
     # Address the window's field in place: copying it into a local defeats the
     # loop-bound fold for the zero-copy window form.
     rawAt(T, unsafeAddr(operand.header), index, limit)

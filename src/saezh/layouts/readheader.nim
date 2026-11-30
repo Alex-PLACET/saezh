@@ -14,10 +14,6 @@ type
     when T is bool:
       bitOffset*: int
 
-proc len*[T: PrimitiveType](h: PrimitiveReadHeader[T]): int {.inline.} =
-  ## Logical element count of the header.
-  h.length
-
 template makeReadHeader*[T: PrimitiveType](a: Array): PrimitiveReadHeader[T] =
   ## A template: as a proc, `a` (a 184-byte value-semantic `Array`) is copied
   ## into the parameter on every call, which dominated per-element header
@@ -28,16 +24,19 @@ template makeReadHeader*[T: PrimitiveType](a: Array): PrimitiveReadHeader[T] =
     if a.len > 0:
       let data = a.buffers[1].dataPtr
       when T is bool:
-        h.data = offsetPtr(data, a.offset shr 3)
-        h.bitOffset = a.offset and 7
+        h.data = offsetPtr(data, a.offset shr byteIndexShift)
+        h.bitOffset = a.offset and bitIndexMask
       else:
         h.data = cast[pointer](cast[uint](data) +
           uint(a.offset) * uint(sizeof(T)))
     h
 
-template headerLen*[T: PrimitiveType](h: PrimitiveReadHeader[T]): int =
-  ## Kept as an alias so existing call sites read clearly.
-  h.length
+template checkedLimit(bound: int, lenExpr: untyped): int =
+  ## `bound` when it is inside `0 .. lenExpr`, `lenExpr` for the default -1,
+  ## and `IndexDefect` when the caller's bound is wider than the data.
+  if bound < 0: lenExpr
+  elif bound <= lenExpr: bound
+  else: raise newException(IndexDefect, "bound out of bounds")
 
 template readRawAt[T: PrimitiveType](h: PrimitiveReadHeader[T],
                                      index: int): untyped =

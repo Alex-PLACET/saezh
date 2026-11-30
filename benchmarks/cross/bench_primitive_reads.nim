@@ -37,8 +37,14 @@ import bench_common
 
 const
   Slots = 16381
-  Densities = [0, 10, 50, 90]
   Offsets = [0, 5]
+  # Modes whose expected checksum is the raw payload XOR (the others skip the
+  # payload of null slots).
+  CheckedModes = ["checked-indexed", "optional-indexed", "optional-scan"]
+  PayloadMul = 37
+    ## Payload stride; coprime with `PayloadMod` so the pattern does not repeat.
+  PayloadMod = 1009
+    ## Payload modulus: a prime, keeping the XOR from cancelling.
   Modes = ["raw-indexed", "checked-indexed", "optional-indexed",
            "raw-scan", "optional-scan", "raw-view-indexed",
            "raw-view-full", "raw-view-prefix", "raw-mutable-scan",
@@ -201,18 +207,12 @@ proc buildFull(density: int): PrimitiveArray[int32] =
   var vals = newSeq[int32](Slots + Offsets[1])
   var valid = newSeq[bool](vals.len)
   for j in 0 ..< vals.len:
-    vals[j] = int32((j * 37) mod 1009)
-    valid[j] = density == 0 or (j * density) mod 100 >= density
+    vals[j] = int32((j * PayloadMul) mod PayloadMod)
+    valid[j] = not isNullAt(j, density)
   newPrimitiveArray[int32](vals, valid)   # payload kept for null slots too
 
 proc expectedSum(mode: string, oi, di: int): uint32 =
-  case mode
-  of "raw-indexed", "raw-scan", "raw-view-indexed", "raw-view-full",
-     "raw-view-prefix", "raw-mutable-scan", "raw-indexed-bound",
-     "raw-view-bound", "raw-indexed-checked":
-    RawSum[oi]
-  else:
-    CheckedSum[oi][di]
+  if mode in CheckedModes: CheckedSum[oi][di] else: RawSum[oi]
 
 proc caseName(off, density: int, mode: string): string =
   "Int32Array offset=" & $off & " " & mode & " null=" & $density & "%"
@@ -235,12 +235,12 @@ proc main() =
        ", offsets=0,5, null densities=0,10,50,90"
   echo "CHECKSUMS (asserted before any timing)"
 
-  var fulls: array[Densities.len, PrimitiveArray[int32]]
-  for di, d in Densities:
+  var fulls: array[densities.len, PrimitiveArray[int32]]
+  for di, d in densities:
     fulls[di] = buildFull(d)
 
   for oi, off in Offsets:
-    for di, d in Densities:
+    for di, d in densities:
       let arr = fulls[di][off .. off + Slots - 1]
       # Untimed: one owning view per group, built from an ordinary slice that
       # `readView` moves into its own Array metadata/buffer owners.
@@ -258,7 +258,7 @@ proc main() =
   # Timed cases. `gArr`/`gView` are reset per (offset, density) group so no
   # copy, view construction, or allocation lands inside a measurement.
   for off in Offsets:
-    for di, d in Densities:
+    for di, d in densities:
       gArr = fulls[di][off .. off + Slots - 1]
       gView = readView(fulls[di][off .. off + Slots - 1])
       gPrefix = gView.prefixTo(Slots)
@@ -275,7 +275,6 @@ proc main() =
       timeCase(off, d, "raw-indexed-bound", rawIndexedBound, gArr)
       timeCase(off, d, "raw-indexed-checked", rawIndexed, gArr)
 
-  keep sinkValue()
   finish()
 
 when isMainModule:

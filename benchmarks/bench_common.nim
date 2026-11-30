@@ -8,6 +8,21 @@
 
 import std/[monotimes, strformat, strutils, parseopt, algorithm, os]
 
+const
+  repetitions* = 5
+    ## Timed repetitions per size; the median is reported.
+  targetNs* = 50_000_000
+    ## Minimum duration of one repetition, in nanoseconds.
+  densities* = [0, 10, 50, 90]
+    ## Null densities (percent) every benchmark sweeps.
+  densityModulus* = 100
+    ## Null-density scale: element `i` is null when `(i * density) mod 100 < density`.
+  valueMask* = 0x3f
+    ## Payload values repeat every 64 elements, so XOR does not cancel.
+  tableHeader* = "| Size | ns/op (min) | ns/op (median) | ns/elem (median) |\n" &
+    "|---:|---:|---:|---:|"
+    ## Column header every benchmark table shares.
+
 var gSink {.volatile.}: int64
 
 template keep*(x: untyped) =
@@ -18,6 +33,17 @@ template keep*(x: untyped) =
     gSink = gSink xor int64(x.len)
   else:
     gSink = gSink xor int64(x)
+
+proc isNullAt*(i, density: int): bool =
+  ## Deterministic interleaved null pattern shared by every driver.
+  if density <= 0: false
+  else: (i * density) mod densityModulus < density
+
+proc validityFor*(n, density: int): seq[bool] =
+  ## One validity flag per element for `isNullAt` at `density`.
+  result = newSeq[bool](n)
+  for i in 0 ..< n:
+    result[i] = not isNullAt(i, density)
 
 type
   BenchConfig* = object
@@ -37,7 +63,8 @@ proc config*(): BenchConfig = gConfig
 
 proc sizes*(c = gConfig): seq[int] =
   ## Sizes to run: a small set for `--quick`, Sparrow-like sizes otherwise.
-  if c.quick: @quickSizes else: @fullSizes
+  if c.quick: @quickSizes else:
+    @fullSizes
 
 proc configure*() =
   ## Parses `--quick`, `--filter:<substring>` and `--out:<path>`.
@@ -66,30 +93,24 @@ proc bench*[T](name: string, sizes: openArray[int],
   ## then 5 repetitions. Reports min and median ns/op and median ns/elem.
   if not runs(name):
     return
-  let lines = @[&"\n### {name}\n",
-                "| Size | ns/op (min) | ns/op (median) | ns/elem (median) |",
-                "|---:|---:|---:|---:|"]
-  var table = lines.join("\n")
+  var table = "\n### " & name & "\n\n" & tableHeader
   for n in sizes:
     let data = prepare(n)
     body(data)                                  # warmup, untimed
-    var start = nowNs()
+    let start = nowNs()
     body(data)
     let single = max(nowNs() - start, 1)
-    let iters = max(1, 50_000_000 div single)
-    var samples = newSeq[float](5)
+    let iters = max(1, targetNs div single)
+    var samples = newSeq[float](repetitions)
     for r in 0 ..< samples.len:
       let t0 = nowNs()
       for _ in 0 ..< iters:
         body(data)
       samples[r] = float(nowNs() - t0) / float(iters)
     samples.sort()
-    let med = samples[2]
+    let med = samples[repetitions div 2]
     table.add &"\n| {n} | {samples[0]:.1f} | {med:.1f} | {med / float(max(n, 1)):.2f} |"
   gTables.add table
-
-proc heading*(title: string) =
-  gTables.add "\n## " & title
 
 proc finish*() =
   ## Emits every collected table and, with `--out:<path>`, writes it there too.
@@ -105,7 +126,3 @@ proc setup*(title: string) =
   gTables.add "## " & title & "\n"
   gTables.add(if gConfig.quick: "Sizes: quick (`--quick`)"
               else: "Sizes: full (100..100 000)")
-
-proc sinkValue*(): int64 =
-  ## The volatile sink; call it from `main` so the loops stay alive.
-  gSink

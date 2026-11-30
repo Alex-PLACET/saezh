@@ -37,7 +37,6 @@ proc main() =
           for j in nodes:
             for b in 0 ..< batchCount(j):
               keep readJsonBatch(j, b).len)
-  keep sinkValue()
   finish()
 
 when isMainModule:

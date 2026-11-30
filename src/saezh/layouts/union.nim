@@ -101,10 +101,6 @@ proc `[]`*(a: UnionArray, i: int): Value =
   ## Raises `IndexDefect` when out of range.
   unionValueAt(a.base, i)
 
-proc `[]`*(a: UnionArray, i: BackwardsIndex): Value =
-  ## Indexes from the end.
-  a[a.base.len - int(i)]
-
 iterator items*(a: UnionArray): Value =
   ## Yields the selected member's value for each element.
   for i in 0 ..< a.base.len:
@@ -135,55 +131,3 @@ proc set*(a: var UnionArray, i: int, typeId: int8, v: Value) =
   var tmp = unionFromValue(a.base, typeId, v)
   deleteRange(a.base, i, 1)
   insertRange(a.base, i, tmp, 0, 1)
-
-proc `[]=`*(a: var UnionArray, i: int, v: Value) =
-  if i == a.base.len:
-    let tmp = fromValues(a.base, [v])
-    insertRange(a.base, a.base.len, tmp, 0, 1)
-    return
-  checkIndex(a.base, i)
-  let tmp = fromValues(a.base, [v])
-  deleteRange(a.base, i, 1)
-  insertRange(a.base, i, tmp, 0, 1)
-
-proc add*(a: var UnionArray, v: Value) =
-  ## Appends a value, picking the first member able to hold it.
-  a[a.base.len] = v
-
-proc insert*(a: var UnionArray, v: Value, i: int) =
-  ## Appends `v` into the first member whose kind can hold it.
-  let tmp = fromValues(a.base, [v])
-  insertRange(a.base, i, tmp, 0, 1)
-
-proc delete*(a: var UnionArray, i: int) =
-  ## Removes element `i` (member garbage is left in place).
-  checkIndex(a.base, i)
-  deleteRange(a.base, i, 1)
-
-proc delete*(a: var UnionArray, s: Slice[int]) =
-  ## Removes the inclusive index range `s`.
-  if s.b >= a.base.len or s.a < 0:
-    raise newException(IndexDefect,
-      "index " & $s.b & " not in 0 ..< " & $a.base.len)
-  let count = s.b - s.a + 1
-  if count > 0:
-    deleteRange(a.base, s.a, count)
-
-proc setLen*(a: var UnionArray, n: int, fill = nullValue()) =
-  ## Resizes the union.
-  ##
-  ## Growing appends `fill`, which is routed to the first compatible member.
-  if n < 0:
-    raise newException(ValueError, "negative length")
-  if n < a.base.len:
-    deleteRange(a.base, n, a.base.len - n)
-  elif n > a.base.len:
-    var vals = newSeq[Value](n - a.base.len)
-    for i in 0 ..< vals.len:
-      vals[i] = fill
-    let tmp = fromValues(a.base, vals)
-    insertRange(a.base, a.base.len, tmp, 0, vals.len)
-
-proc `[]`*(a: UnionArray, s: HSlice[int, int]): UnionArray =
-  ## Zero-copy slice of the array; the member children are not narrowed.
-  result.base = a.base[s.a .. s.b]

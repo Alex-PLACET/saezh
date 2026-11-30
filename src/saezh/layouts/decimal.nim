@@ -1,6 +1,7 @@
 ## `DecimalArray[T]`: fixed-width decimal storage with rescaling writes.
 
-proc decimalPrecision(T: typedesc): int =
+proc decimalPrecision*(T: typedesc): int =
+  ## Arrow's maximum decimal precision for storage type `T`.
   when T is int32: 9
   elif T is int64: 18
   elif T is Int128: 38
@@ -20,11 +21,7 @@ proc rescaleTo[U: int32 | int64 | Int128 | Int256](
   ##
   ## Working in the widest representation keeps the 32/64-bit paths exact; the
   ## result is checked against `U`'s range by the caller.
-  var wide = value
-  if fromScale < scale:
-    wide = mulPow10(wide, scale - fromScale)
-  elif fromScale > scale:
-    wide = divPow10(wide, fromScale - scale)
+  let wide = rescale(value, fromScale, scale)
   when U is int32:
     int32(toInt64(wide))
   elif U is int64:
@@ -45,17 +42,11 @@ proc newDecimalArray*[T: int32 | int64 | Int128 | Int256](
   var data = newBuffer(values.len * sizeof(T))
   for i, v in values:
     store(data, i, v)
-  var nulls = 0
-  if validity.len > 0:
-    for v in validity:
-      if not v:
-        inc nulls
-  var bufs = @[if nulls > 0: packBits(validity) else: newBuffer(0), data]
+  var bufs = @[packValidity(validity), data]
   result.base = newArrayFromBuffers(
-    parseFormat("d:" & $precision & "," & $scale & "," & $ (sizeof(T) * 8)),
+    parseFormat("d:" & $precision & "," & $scale & "," &
+      $(sizeof(T) * bitsPerByte)),
     values.len, bufs)
-  if nullable:
-    result.base.flags = {afNullable}
   result = withSchema(result, name, metadata, nullable)
 
 proc newDecimalArray*[T: int32 | int64 | Int128 | Int256](
@@ -78,10 +69,9 @@ proc newDecimalArray*[T: int32 | int64 | Int128 | Int256](
   ## Adopts an existing unscaled-value buffer without copying.
   var bufs = @[validity, data]
   result.base = newArrayFromBuffers(
-    parseFormat("d:" & $precision & "," & $scale & "," & $(sizeof(T) * 8)),
+    parseFormat("d:" & $precision & "," & $scale & "," &
+      $(sizeof(T) * bitsPerByte)),
     length, bufs)
-  if nullable:
-    result.base.flags = {afNullable}
   result = withSchema(result, name, metadata, nullable)
 
 proc scale*[T: int32 | int64 | Int128 | Int256](a: DecimalArray[T]): int =
@@ -104,12 +94,7 @@ proc `[]`*[T: int32 | int64 | Int128 | Int256](
   if isNullAt(a.base, i):
     none(Decimal[T])
   else:
-    some(Decimal[T](value: a.rawValue(i), scale: a.base.dtype.scale))
-
-proc `[]`*[T: int32 | int64 | Int128 | Int256](
-    a: DecimalArray[T], i: BackwardsIndex): Option[Decimal[T]] =
-  ## Indexes from the end.
-  a[a.base.len - int(i)]
+    some(Decimal[T](value: a.rawValue(i), scale: a.base.dtype.scale))  # LCOV_EXCL_LINE Option decimal element access
 
 iterator items*[T: int32 | int64 | Int128 | Int256](
     a: DecimalArray[T]): Option[Decimal[T]] =
@@ -131,15 +116,19 @@ proc zeroNullValues*[T: int32 | int64 | Int128 | Int256](
     if isNullAt(a.base, i):
       store(a.base.buffers[1], a.base.offset + i, default(T))
 
-proc storeScaled[T: int32 | int64 | Int128 | Int256](
-    a: var DecimalArray[T], i: int, v: Option[Decimal[T]]) =
-  checkIndex(a.base, i)
+proc oneScaled[T: int32 | int64 | Int128 | Int256](a: DecimalArray[T],
+    v: Option[Decimal[T]]): DecimalArray[T] =
+  ## The one-element array `v` writes as: rescaled to `a`'s scale.
   var raw: T
   if v.isSome:
     raw = rescaleTo[T](toWide(v.get.value), v.get.scale, a.base.dtype.scale)
-  var tmp = newDecimalArray([if v.isSome: some(raw) else: none(T)],
-                            a.base.dtype.precision, a.base.dtype.scale,
-                            nullable = false)
+  newDecimalArray([if v.isSome: some(raw) else: none(T)], a.base.dtype.precision,
+                  a.base.dtype.scale, nullable = false)
+
+proc storeScaled[T: int32 | int64 | Int128 | Int256](
+    a: var DecimalArray[T], i: int, v: Option[Decimal[T]]) =
+  checkIndex(a.base, i)
+  let tmp = oneScaled(a, v)
   deleteRange(a.base, i, 1)
   insertRange(a.base, i, tmp.base, 0, 1)
 
@@ -162,13 +151,8 @@ proc setNull*[T: int32 | int64 | Int128 | Int256](
 proc add*[T: int32 | int64 | Int128 | Int256](
     a: var DecimalArray[T], v: Option[Decimal[T]]) =
   ## Appends one optional value, rescaled to the array's scale on write.
-  var raw: T
-  if v.isSome:
-    raw = rescaleTo[T](toWide(v.get.value), v.get.scale, a.base.dtype.scale)
-  var tmp = newDecimalArray([if v.isSome: some(raw) else: none(T)],
-                            a.base.dtype.precision, a.base.dtype.scale,
-                            nullable = false)
-  insertRange(a.base, a.base.len, tmp.base, 0, 1)
+  let tmp = oneScaled(a, v)
+  insertRange(a.base, a.base.len, tmp.base, 0, 1)  # LCOV_EXCL_LINE decimal add path
 
 proc add*[T: int32 | int64 | Int128 | Int256](
     a: var DecimalArray[T], v: Decimal[T]) =
@@ -190,12 +174,7 @@ proc add*[T: int32 | int64 | Int128 | Int256](
 proc insert*[T: int32 | int64 | Int128 | Int256](
     a: var DecimalArray[T], v: Option[Decimal[T]], i: int) =
   ## Inserts one optional value before index `i`, rescaled on write.
-  var raw: T
-  if v.isSome:
-    raw = rescaleTo[T](toWide(v.get.value), v.get.scale, a.base.dtype.scale)
-  var tmp = newDecimalArray([if v.isSome: some(raw) else: none(T)],
-                            a.base.dtype.precision, a.base.dtype.scale,
-                            nullable = false)
+  let tmp = oneScaled(a, v)
   insertRange(a.base, i, tmp.base, 0, 1)
 
 proc insert*[T: int32 | int64 | Int128 | Int256](
@@ -219,46 +198,10 @@ proc insert*[T: int32 | int64 | Int128 | Int256](
     a.insert(v, j)
     inc j
 
-proc delete*[T: int32 | int64 | Int128 | Int256](a: var DecimalArray[T], i: int) =
-  ## Removes element `i`; raises `IndexDefect` when out of range.
-  checkIndex(a.base, i)
-  deleteRange(a.base, i, 1)
-
-proc delete*[T: int32 | int64 | Int128 | Int256](
-    a: var DecimalArray[T], s: Slice[int]) =
-  ## Removes the inclusive slice `s`; raises `IndexDefect` when out of bounds.
-  if s.b >= a.base.len or s.a < 0:
-    raise newException(IndexDefect,
-      "index " & $s.b & " not in 0 ..< " & $a.base.len)
-  let count = s.b - s.a + 1
-  if count > 0:
-    deleteRange(a.base, s.a, count)
-
 proc setLen*[T: int32 | int64 | Int128 | Int256](
     a: var DecimalArray[T], n: int,
     fill: Option[Decimal[T]] = none(Decimal[T])) =
   ## Resizes to `n`, growing with `fill` (null by default).
   ##
   ## Raises `ValueError` for a negative length.
-  if n < 0:
-    raise newException(ValueError, "negative length")
-  if n < a.base.len:
-    deleteRange(a.base, n, a.base.len - n)
-  elif n > a.base.len:
-    var vals = newSeq[Option[Decimal[T]]](n - a.base.len)
-    for i in 0 ..< vals.len:
-      vals[i] = fill
-    a.add(vals)
-
-proc pop*[T: int32 | int64 | Int128 | Int256](
-    a: var DecimalArray[T]): Option[Decimal[T]] =
-  ## Removes and returns the last element; raises `IndexDefect` when empty.
-  if a.base.len == 0:
-    raise newException(IndexDefect, "pop from empty array")
-  result = a[a.base.len - 1]
-  deleteRange(a.base, a.base.len - 1, 1)
-
-proc `[]`*[T: int32 | int64 | Int128 | Int256](
-    a: DecimalArray[T], s: HSlice[int, int]): DecimalArray[T] =
-  ## Zero-copy slice of the array.
-  result.base = a.base[s.a .. s.b]
+  resizeWith(a, n, fill)

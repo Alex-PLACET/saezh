@@ -5,8 +5,6 @@ import saezh
 import saezh/ops
 import ./helpers
 
-proc arr[T](vals: openArray[T]): Array = newPrimitiveArray[T](@vals).toArray
-
 suite "list insert with nulls on both sides":
   ltest "null destination materialises validity, null source splices it":
     var child = arr([1'i32, 2, 3])

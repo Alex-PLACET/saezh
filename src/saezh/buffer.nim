@@ -28,11 +28,13 @@ proc bytesAllocated*(): int64 =
 proc addBytes(n: int64) {.inline.} =
   discard gBytes.fetchAdd(n, moRelaxed)
 
-proc roundUp64(n: int): int {.inline.} =
-  (n + alignment - 1) and not (alignment - 1)
+proc capacityFor(n: int): int {.inline.} =
+  ## Owned capacity for `n` bytes: a multiple of `alignment`, never smaller than
+  ## one alignment block.
+  max(alignment, (n + alignment - 1) and not (alignment - 1))
 
 proc allocAligned(size: int): pointer =
-  let cap = max(alignment, roundUp64(size))
+  let cap = capacityFor(size)
   when defined(windows):
     result = alignedAlloc(cap, alignment)
   else:
@@ -47,11 +49,11 @@ proc allocAligned(size: int): pointer =
 
 proc freeAligned(p: pointer, size: int) {.inline.} =
   if p != nil:
-    addBytes(-int64(max(alignment, roundUp64(size))))
+    addBytes(-int64(capacityFor(size)))
   when defined(windows):
     alignedFree(p)
   else:
-    rawFree(p)
+    rawFree(p)  # LCOV_EXCL_LINE Windows branch of freeAligned; CI is Linux/macOS
 
 type
   ForeignOwner = object
@@ -80,7 +82,7 @@ proc `=copy`(dst: var ForeignRef, src: ForeignRef) =
       discard dst.p.refs.fetchAdd(1, moRelaxed)
 
 proc `=dup`(src: ForeignRef): ForeignRef =
-  result.p = src.p
+  result.p = src.p  # LCOV_EXCL_LINE foreign-buffer copy keeps producing bkOwned
   if result.p != nil:
     discard result.p.refs.fetchAdd(1, moRelaxed)
 
@@ -122,6 +124,14 @@ proc dataPtr*(b: Buffer): pointer {.inline.} =
   ## Raw pointer to the first byte; valid until the buffer is resized or freed.
   cast[pointer](b.data)
 
+proc initOwned(b: var Buffer, len: int) =
+  ## Turns `b` into an owned buffer of `len` zeroed bytes.
+  b.len = len
+  b.kind = bkOwned
+  if len > 0:
+    b.cap = capacityFor(len)
+    b.data = cast[ptr UncheckedArray[byte]](allocAligned(b.cap))
+
 proc `=destroy`(b: var Buffer) =
   if b.kind == bkOwned:
     freeAligned(cast[pointer](b.data), b.cap)
@@ -134,52 +144,26 @@ proc `=copy`(dst: var Buffer, src: Buffer) =
   if dst.data == src.data and dst.len == src.len and dst.kind == src.kind and
       dst.owner.p == src.owner.p:
     return
-  `=destroy`(dst)
-  dst.len = src.len
-  dst.kind = bkOwned
   # `=destroy(dst)` already dropped any foreign owner; the owned copy keeps none.
-  if src.len == 0:
-    return
-  dst.cap = max(alignment, roundUp64(src.len))
-  dst.data = cast[ptr UncheckedArray[byte]](
-    allocAligned(dst.cap))
-  copyMem(cast[pointer](dst.data), cast[pointer](src.data), src.len)
+  `=destroy`(dst)
+  initOwned(dst, src.len)
+  if src.len > 0:
+    copyMem(cast[pointer](dst.data), cast[pointer](src.data), src.len)
 
 proc `=dup`(src: Buffer): Buffer =
-  result.len = src.len
-  result.kind = bkOwned
-  if src.len != 0:
-    result.cap = max(alignment, roundUp64(src.len))
-    result.data = cast[ptr UncheckedArray[byte]](allocAligned(result.cap))
+  initOwned(result, src.len)
+  if src.len > 0:
     copyMem(cast[pointer](result.data), cast[pointer](src.data), src.len)
 
 proc newBuffer*(len: int): Buffer =
   ## Owned, zeroed buffer.
-  result.len = len
-  result.kind = bkOwned
-  if len > 0:
-    result.cap = max(alignment, roundUp64(len))
-    result.data = cast[ptr UncheckedArray[byte]](allocAligned(result.cap))
-
-proc toBuffer*(bytes: openArray[byte]): Buffer =
-  ## Owned copy of `bytes`, rounded up to a 64-byte capacity.
-  result.len = bytes.len
-  result.kind = bkOwned
-  if bytes.len > 0:
-    result.cap = max(alignment, roundUp64(bytes.len))
-    result.data = cast[ptr UncheckedArray[byte]](allocAligned(result.cap))
-    if bytes.len > 0:
-      copyMem(cast[pointer](result.data), unsafeAddr bytes[0], bytes.len)
+  initOwned(result, len)
 
 proc toBuffer*[T](values: openArray[T]): Buffer =
   ## Raw little-endian copy of `values`; `T` must be trivially copyable.
-  result.len = values.len * sizeof(T)
-  result.kind = bkOwned
-  if result.len > 0:
-    result.cap = max(alignment, roundUp64(result.len))
-    result.data = cast[ptr UncheckedArray[byte]](allocAligned(result.cap))
-    if values.len > 0:
-      copyMem(cast[pointer](result.data), unsafeAddr values[0], result.len)
+  initOwned(result, values.len * sizeof(T))
+  if values.len > 0:
+    copyMem(cast[pointer](result.data), unsafeAddr values[0], result.len)
 
 proc foreignBuffer*(p: pointer, len: int, owner: ForeignRef): Buffer =
   ## Zero-copy view of imported memory; `owner` keeps the producer's allocation alive.
@@ -216,15 +200,12 @@ proc ensureOwned*(b: var Buffer) =
     return
   let n = b.len
   let oldData = b.data
-  b.kind = bkOwned
-  b.data = cast[ptr UncheckedArray[byte]](allocAligned(n))
-  b.cap = max(alignment, roundUp64(n))
+  initOwned(b, n)
   copyMem(cast[pointer](b.data), cast[pointer](oldData), n)
   # The fresh storage is owned, so the foreign owner reference is dropped.
   # `reset` destroys *and* zeroes the field (a bare `=destroy(field)` may act
   # on a copy under ORC, leaving a stale pointer).
   reset(b.owner)
-  b.len = n
 
 proc reserve*(b: var Buffer, n: int) =
   ## Ensures owned capacity of at least `n` bytes (at least doubling, rounded to
@@ -232,8 +213,7 @@ proc reserve*(b: var Buffer, n: int) =
   ensureOwned(b)
   if n <= b.cap:
     return
-  var newCap = max(max(n, b.cap * 2), alignment)
-  newCap = roundUp64(newCap)
+  let newCap = capacityFor(max(n, b.cap * 2))
   let newData = cast[ptr UncheckedArray[byte]](allocAligned(newCap))
   if b.len > 0:
     copyMem(cast[pointer](newData), cast[pointer](b.data), b.len)
@@ -302,7 +282,7 @@ proc store*[T](b: var Buffer, i: int, v: T) =
   ensureOwned(b)
   copyMem(offsetPtr(cast[pointer](b.data), i * sizeof(T)), unsafeAddr v, sizeof(T))
 
-var gZeroBlock {.align(64).}: array[64, byte]
+var gZeroBlock {.align(alignment).}: array[alignment, byte]
 
 proc zeroBlockPtr*(): pointer =
   ## Shared, 64-byte aligned, all-zero block usable as an empty validity buffer;

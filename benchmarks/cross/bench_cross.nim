@@ -21,45 +21,62 @@ import std/[options, os]
 import saezh
 import ../bench_common
 
-const densities = [0, 10, 50, 90]
+const
+  fixedBinaryWidth = 8
+    ## Bytes per fixed-size binary value, matching both C++ drivers.
+  decimalScale = 2
+    ## Fractional digits of every decimal case.
+  decimal32Precision = 9
+  decimal64Precision = 18
+  unscaledFactor = 100
+    ## Unscaled payload multiplier: `intValue(i) * 100` at scale 2 is `i.00`.
+  byteModulus = 256
+    ## Fixed-size binary payloads repeat every 256 bytes.
+  dictionaryLen = valueMask + 1
+    ## Dictionary entries, one per distinct `intValue`.
 
-proc isNullAt(i, n, density: int): bool =
-  ## Same deterministic interleaved pattern as the two C++ drivers.
-  if density <= 0: false
-  else: (i * density) mod 100 < density
+const naLayouts = ["DecimalArray[int32]", "DecimalArray[int64]", "ListArray",
+                   "StructArray", "MapArray", "DictionaryArray[int32]",
+                   "RunEndEncodedArray", "UnionArray"]
+  ## Layouts with no public raw accessor: their `raw` mode is `n/a`.
 
-proc intValue(i: int): int64 = int64(i mod 64)
+proc intValue(i: int): int64 = int64(i and valueMask)
 proc boolValue(i: int): bool = (i mod 2) == 0
 proc stringValue(i: int): string = "v" & $i
-
-proc validityFor(n, density: int): seq[bool] =
-  result = newSeq[bool](n)
-  for i in 0 ..< n:
-    result[i] = not isNullAt(i, n, density)
 
 proc toBits[T](v: T): int =
   ## Cheap int64-shaped consumer for any element type.
   when T is bool: int(v)
-  elif T is SomeInteger: int(v and 0x3f)
+  elif T is SomeInteger: int(v and valueMask)
   else: int(v)
 
 proc caseName(layout, mode: string, density: int): string =
   layout & " — " & mode & " [" & $density & "%]"
 
-var gNaTables: seq[string]
-var gNaOnly = false
-
-proc naBench(layout, mode: string, density: int) =
-  ## Records an n/a table. main() emits them only in `--na-only` mode, which
-  ## run_all.sh calls once, so they are never repeated per layout group.
-  ## Emits an n/a table for a (layout, mode) saezh cannot time through its
-  ## public API. The merger fills those cells with n/a for this column.
-  var table = "\n### " & layout & " — " & mode & " [" & $density & "%]\n"
-  table.add "\n| Size | ns/op (min) | ns/op (median) | ns/elem (median) |\n"
-  table.add "|---:|---:|---:|---:|\n"
+proc naTable(layout, mode: string, density: int): string =
+  ## An all-`n/a` table for a (layout, mode) saezh cannot time through its
+  ## public API; the merger fills those cells with `n/a` for this column.
+  result = "\n### " & caseName(layout, mode, density) & "\n"
+  result.add "\n" & tableHeader & "\n"
   for n in sizes():
-    table.add "| " & $n & " | n/a | n/a | n/a |\n"
-  gNaTables.add table
+    result.add "| " & $n & " | n/a | n/a | n/a |\n"
+
+type
+  NaKey = tuple[layout, mode: string, density: int]
+
+iterator naCases(): NaKey =
+  ## Every (layout, raw-mode, density) cell the merger expects as `n/a`.
+  for layout in naLayouts:
+    for density in densities:
+      yield (layout, "raw", density)
+
+template nullBits(a: typed) =
+  ## XOR the value bit for each valid slot into `acc`; the six nested layouts
+  ## share this body in their `optional` mode.
+  var acc = 0
+  for i in 0 ..< a.len:
+    acc = acc xor a[i].isNull.int
+  keep acc
 
 # --- primitive --------------------------------------------------------------
 
@@ -73,25 +90,21 @@ template primitiveCase(T: typedesc, layout: string) =
       v)
     for density in densities:
       let validity = validityFor(vals.len, density)
-      bench(caseName(layout, "raw", density), sizes(),
-        proc(n: int): PrimitiveArray[T] =
-          newPrimitiveArray[T](vals[0 ..< n], validity[0 ..< n]),
+      let prep = proc(n: int): PrimitiveArray[T] =
+        newPrimitiveArray[T](vals[0 ..< n], validity[0 ..< n])
+      bench(caseName(layout, "raw", density), sizes(), prep,
         proc(a: PrimitiveArray[T]) =
           var acc = 0
           for i in 0 ..< a.len:
             acc = acc xor toBits(a.value(i))
           keep acc)
-      bench(caseName(layout, "checked", density), sizes(),
-        proc(n: int): PrimitiveArray[T] =
-          newPrimitiveArray[T](vals[0 ..< n], validity[0 ..< n]),
+      bench(caseName(layout, "checked", density), sizes(), prep,
         proc(a: PrimitiveArray[T]) =
           var acc = 0
           for i in 0 ..< a.len:
             acc = acc xor toBits(if a.isNull(i): default(T) else: a.value(i))
           keep acc)
-      bench(caseName(layout, "optional", density), sizes(),
-        proc(n: int): PrimitiveArray[T] =
-          newPrimitiveArray[T](vals[0 ..< n], validity[0 ..< n]),
+      bench(caseName(layout, "optional", density), sizes(), prep,
         proc(a: PrimitiveArray[T]) =
           var acc = 0
           for i in 0 ..< a.len:
@@ -102,38 +115,31 @@ template primitiveCase(T: typedesc, layout: string) =
 
 template varBinaryCase(V: typedesc, layout: string) =
   block:
-    let strs = (block:
-      var v = newSeq[string](sizes()[^1])
+    let vals = (block:
+      var v = newSeq[V](sizes()[^1])
       for i in 0 ..< v.len:
-        v[i] = stringValue(i)
+        when V is string:
+          v[i] = stringValue(i)
+        else:
+          v[i] = cast[seq[byte]](stringValue(i))
       v)
-    let bytes = (block:
-      var v = newSeq[seq[byte]](sizes()[^1])
-      for i in 0 ..< v.len:
-        v[i] = cast[seq[byte]](strs[i])
-      v)
-    let vals = when V is string: strs else: bytes
     for density in densities:
       let validity = validityFor(vals.len, density)
-      bench(caseName(layout, "raw", density), sizes(),
-        proc(n: int): VarBinaryArray[V, int32] =
-          newVarBinaryArray[V, int32](vals[0 ..< n], validity[0 ..< n]),
+      let prep = proc(n: int): VarBinaryArray[V, int32] =
+        newVarBinaryArray[V, int32](vals[0 ..< n], validity[0 ..< n])
+      bench(caseName(layout, "raw", density), sizes(), prep,
         proc(a: VarBinaryArray[V, int32]) =
           var acc = 0
           for i in 0 ..< a.len:
             acc = acc xor a.bytesAt(i).len
           keep acc)
-      bench(caseName(layout, "checked", density), sizes(),
-        proc(n: int): VarBinaryArray[V, int32] =
-          newVarBinaryArray[V, int32](vals[0 ..< n], validity[0 ..< n]),
+      bench(caseName(layout, "checked", density), sizes(), prep,
         proc(a: VarBinaryArray[V, int32]) =
           var acc = 0
           for i in 0 ..< a.len:
             acc = acc xor (if a.isNull(i): 0 else: a.bytesAt(i).len)
           keep acc)
-      bench(caseName(layout, "optional", density), sizes(),
-        proc(n: int): VarBinaryArray[V, int32] =
-          newVarBinaryArray[V, int32](vals[0 ..< n], validity[0 ..< n]),
+      bench(caseName(layout, "optional", density), sizes(), prep,
         proc(a: VarBinaryArray[V, int32]) =
           var acc = 0
           for i in 0 ..< a.len:
@@ -146,32 +152,29 @@ proc fixedBinaryCase() =
   let vals = (block:
     var v = newSeq[seq[byte]](sizes()[^1])
     for i in 0 ..< v.len:
-      var b = newSeq[byte](8)
-      for j in 0 ..< 8:
-        b[j] = byte((i + j) mod 256)
+      var b = newSeq[byte](fixedBinaryWidth)
+      for j in 0 ..< fixedBinaryWidth:
+        b[j] = byte((i + j) mod byteModulus)
       v[i] = b
     v)
   for density in densities:
     let validity = validityFor(vals.len, density)
-    bench(caseName("FixedSizeBinaryArray", "raw", density), sizes(),
-      proc(n: int): FixedSizeBinaryArray =
-        newFixedSizeBinaryArray(vals[0 ..< n], 8, validity[0 ..< n]),
+    let prep = proc(n: int): FixedSizeBinaryArray =
+      newFixedSizeBinaryArray(vals[0 ..< n], fixedBinaryWidth,
+                              validity[0 ..< n])
+    bench(caseName("FixedSizeBinaryArray", "raw", density), sizes(), prep,
       proc(a: FixedSizeBinaryArray) =
         var acc = 0
         for i in 0 ..< a.len:
           acc = acc xor a.bytesAt(i).len
         keep acc)
-    bench(caseName("FixedSizeBinaryArray", "checked", density), sizes(),
-      proc(n: int): FixedSizeBinaryArray =
-        newFixedSizeBinaryArray(vals[0 ..< n], 8, validity[0 ..< n]),
+    bench(caseName("FixedSizeBinaryArray", "checked", density), sizes(), prep,
       proc(a: FixedSizeBinaryArray) =
         var acc = 0
         for i in 0 ..< a.len:
           acc = acc xor (if a.isNull(i): 0 else: a.bytesAt(i).len)
         keep acc)
-    bench(caseName("FixedSizeBinaryArray", "optional", density), sizes(),
-      proc(n: int): FixedSizeBinaryArray =
-        newFixedSizeBinaryArray(vals[0 ..< n], 8, validity[0 ..< n]),
+    bench(caseName("FixedSizeBinaryArray", "optional", density), sizes(), prep,
       proc(a: FixedSizeBinaryArray) =
         var acc = 0
         for i in 0 ..< a.len:
@@ -184,52 +187,40 @@ proc fixedBinaryCase() =
 # Option[Decimal[T]]. Mode 1 is n/a; modes 2 and 3 use the public Option.
 
 proc decimalCase() =
-  let raw = (block:
-    var v = newSeq[int64](sizes()[^1])
+  let maxN = sizes()[^1]
+  let raw64 = (block:
+    var v = newSeq[int64](maxN)
     for i in 0 ..< v.len:
-      v[i] = intValue(i) * 100
+      v[i] = intValue(i) * unscaledFactor
     v)
   let raw32 = (block:
-    var v = newSeq[int32](sizes()[^1])
+    var v = newSeq[int32](maxN)
     for i in 0 ..< v.len:
-      v[i] = int32(intValue(i) * 100)
+      v[i] = int32(intValue(i) * unscaledFactor)
     v)
   for density in densities:
-    let validity = validityFor(raw.len, density)
-    naBench("DecimalArray[int32]", "raw", density)
-    bench(caseName("DecimalArray[int32]", "checked", density), sizes(),
-      proc(n: int): DecimalArray[int32] =
-        newDecimalArray[int32](raw32[0 ..< n], 9, 2, validity[0 ..< n]),
-      proc(a: DecimalArray[int32]) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor a[i].isSome.int
-        keep acc)
-    bench(caseName("DecimalArray[int32]", "optional", density), sizes(),
-      proc(n: int): DecimalArray[int32] =
-        newDecimalArray[int32](raw32[0 ..< n], 9, 2, validity[0 ..< n]),
-      proc(a: DecimalArray[int32]) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor a[i].isSome.int
-        keep acc)
-    naBench("DecimalArray[int64]", "raw", density)
-    bench(caseName("DecimalArray[int64]", "checked", density), sizes(),
-      proc(n: int): DecimalArray[int64] =
-        newDecimalArray[int64](raw[0 ..< n], 18, 2, validity[0 ..< n]),
-      proc(a: DecimalArray[int64]) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor a[i].isSome.int
-        keep acc)
-    bench(caseName("DecimalArray[int64]", "optional", density), sizes(),
-      proc(n: int): DecimalArray[int64] =
-        newDecimalArray[int64](raw[0 ..< n], 18, 2, validity[0 ..< n]),
-      proc(a: DecimalArray[int64]) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor a[i].isSome.int
-        keep acc)
+    let validity = validityFor(maxN, density)
+    template decimalBench(T: typedesc, raw: untyped, precision: int) =
+      block:
+        let prep = proc(n: int): DecimalArray[T] =
+          newDecimalArray[T](raw[0 ..< n], precision, decimalScale,
+                             validity[0 ..< n])
+        bench(caseName("DecimalArray[" & $T & "]", "checked", density), sizes(),
+          prep,
+          proc(a: DecimalArray[T]) =
+            var acc = 0
+            for i in 0 ..< a.len:
+              acc = acc xor a[i].isSome.int
+            keep acc)
+        bench(caseName("DecimalArray[" & $T & "]", "optional", density), sizes(),
+          prep,
+          proc(a: DecimalArray[T]) =
+            var acc = 0
+            for i in 0 ..< a.len:
+              acc = acc xor a[i].isSome.int
+            keep acc)
+    decimalBench(int32, raw32, decimal32Precision)
+    decimalBench(int64, raw64, decimal64Precision)
 
 # --- nested layouts ---------------------------------------------------------
 #
@@ -252,8 +243,8 @@ proc nestedCases() =
     for i in 0 .. maxN: o[i] = i
     o)
   let dictVals = (block:
-    var d = newSeq[int32](64)
-    for i in 0 ..< 64: d[i] = int32(i)
+    var d = newSeq[int32](dictionaryLen)
+    for i in 0 ..< dictionaryLen: d[i] = int32(i)
     d)
   let runEnds = (block:
     var e = newSeq[int32](maxN)
@@ -268,153 +259,110 @@ proc nestedCases() =
     let validityAll = validityFor(maxN, density)
 
     # ListArray
-    naBench("ListArray", "raw", density)
-    bench(caseName("ListArray", "checked", density), sizes(),
-      proc(n: int): ListArray =
+    block:
+      let prep = proc(n: int): ListArray =
         newListArray(newPrimitiveArray[int32](intVals[0 ..< n * 2],
                                               validityFor(n * 2, 0)).toArray,
-                     listOffsets[0 .. n], validityAll[0 ..< n]),
-      proc(a: ListArray) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor (if a.isNull(i): 0 else: a[i].listVal.len)
-        keep acc)
-    bench(caseName("ListArray", "optional", density), sizes(),
-      proc(n: int): ListArray =
-        newListArray(newPrimitiveArray[int32](intVals[0 ..< n * 2],
-                                              validityFor(n * 2, 0)).toArray,
-                     listOffsets[0 .. n], validityAll[0 ..< n]),
-      proc(a: ListArray) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor a[i].isNull.int
-        keep acc)
+                     listOffsets[0 .. n], validityAll[0 ..< n])
+      bench(caseName("ListArray", "checked", density), sizes(), prep,
+        proc(a: ListArray) =
+          var acc = 0
+          for i in 0 ..< a.len:
+            acc = acc xor (if a.isNull(i): 0 else: a[i].listVal.len)
+          keep acc)
+      bench(caseName("ListArray", "optional", density), sizes(), prep,
+        proc(a: ListArray) =
+          nullBits(a))
 
     # StructArray
-    naBench("StructArray", "raw", density)
-    bench(caseName("StructArray", "checked", density), sizes(),
-      proc(n: int): StructArray =
+    block:
+      let prep = proc(n: int): StructArray =
         newStructArray(@[newPrimitiveArray[int32](intVals[0 ..< n],
                                                   validityFor(n, 0)).toArray],
-                       validityAll[0 ..< n]),
-      proc(a: StructArray) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor (if a.isNull(i): 0 else: a[i].fieldVals.len)
-        keep acc)
-    bench(caseName("StructArray", "optional", density), sizes(),
-      proc(n: int): StructArray =
-        newStructArray(@[newPrimitiveArray[int32](intVals[0 ..< n],
-                                                  validityFor(n, 0)).toArray],
-                       validityAll[0 ..< n]),
-      proc(a: StructArray) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor a[i].isNull.int
-        keep acc)
+                       validityAll[0 ..< n])
+      bench(caseName("StructArray", "checked", density), sizes(), prep,
+        proc(a: StructArray) =
+          var acc = 0
+          for i in 0 ..< a.len:
+            acc = acc xor (if a.isNull(i): 0 else: a[i].fieldVals.len)
+          keep acc)
+      bench(caseName("StructArray", "optional", density), sizes(), prep,
+        proc(a: StructArray) =
+          nullBits(a))
 
     # MapArray
-    naBench("MapArray", "raw", density)
-    bench(caseName("MapArray", "checked", density), sizes(),
-      proc(n: int): MapArray =
+    block:
+      let prep = proc(n: int): MapArray =
         newMapArray(newPrimitiveArray[int32](intVals[0 ..< n],
                                              validityFor(n, 0)).toArray,
                     newPrimitiveArray[int32](intVals[0 ..< n],
                                              validityFor(n, 0)).toArray,
-                    mapOffsets[0 .. n], validityAll[0 ..< n]),
-      proc(a: MapArray) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor (if a.isNull(i): 0 else: a[i].mapKeys.len)
-        keep acc)
-    bench(caseName("MapArray", "optional", density), sizes(),
-      proc(n: int): MapArray =
-        newMapArray(newPrimitiveArray[int32](intVals[0 ..< n],
-                                             validityFor(n, 0)).toArray,
-                    newPrimitiveArray[int32](intVals[0 ..< n],
-                                             validityFor(n, 0)).toArray,
-                    mapOffsets[0 .. n], validityAll[0 ..< n]),
-      proc(a: MapArray) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor a[i].isNull.int
-        keep acc)
+                    mapOffsets[0 .. n], validityAll[0 ..< n])
+      bench(caseName("MapArray", "checked", density), sizes(), prep,
+        proc(a: MapArray) =
+          var acc = 0
+          for i in 0 ..< a.len:
+            acc = acc xor (if a.isNull(i): 0 else: a[i].mapKeys.len)
+          keep acc)
+      bench(caseName("MapArray", "optional", density), sizes(), prep,
+        proc(a: MapArray) =
+          nullBits(a))
 
     # DictionaryArray
-    naBench("DictionaryArray[int32]", "raw", density)
-    bench(caseName("DictionaryArray[int32]", "checked", density), sizes(),
-      proc(n: int): DictionaryArray[int32] =
+    block:
+      let prep = proc(n: int): DictionaryArray[int32] =
         newDictionaryArray[int32](intVals[0 ..< n],
                                   newPrimitiveArray[int32](dictVals).toArray,
-                                  validityAll[0 ..< n]),
-      proc(a: DictionaryArray[int32]) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor (if a.isNull(i): 0 else: a[i].intVal)
-        keep acc)
-    bench(caseName("DictionaryArray[int32]", "optional", density), sizes(),
-      proc(n: int): DictionaryArray[int32] =
-        newDictionaryArray[int32](intVals[0 ..< n],
-                                  newPrimitiveArray[int32](dictVals).toArray,
-                                  validityAll[0 ..< n]),
-      proc(a: DictionaryArray[int32]) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor a[i].isNull.int
-        keep acc)
+                                  validityAll[0 ..< n])
+      bench(caseName("DictionaryArray[int32]", "checked", density), sizes(), prep,
+        proc(a: DictionaryArray[int32]) =
+          var acc = 0
+          for i in 0 ..< a.len:
+            acc = acc xor (if a.isNull(i): 0 else: a[i].intVal)
+          keep acc)
+      bench(caseName("DictionaryArray[int32]", "optional", density), sizes(), prep,
+        proc(a: DictionaryArray[int32]) =
+          nullBits(a))
 
     # RunEndEncodedArray: one run per element, matching the C++ drivers.
     let reeValues = (block:
       var v = newSeq[Option[int32]](maxN)
       for i in 0 ..< maxN:
-        v[i] = if isNullAt(i, maxN, density): none(int32) else: some(int32(intValue(i)))
+        v[i] = if isNullAt(i, density): none(int32)
+               else: some(int32(intValue(i)))
       v)
-    naBench("RunEndEncodedArray", "raw", density)
-    bench(caseName("RunEndEncodedArray", "checked", density), sizes(),
-      proc(n: int): RunEndEncodedArray =
-        newRunEndEncodedArray(newPrimitiveArray[int32](runEnds[0 ..< n]).toArray,
-                              newPrimitiveArray[int32](reeValues[0 ..< n]).toArray,
-                              n, nullable = true),
-      proc(a: RunEndEncodedArray) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor (if a.isNull(i): 0 else: a[i].intVal)
-        keep acc)
-    bench(caseName("RunEndEncodedArray", "optional", density), sizes(),
-      proc(n: int): RunEndEncodedArray =
-        newRunEndEncodedArray(newPrimitiveArray[int32](runEnds[0 ..< n]).toArray,
-                              newPrimitiveArray[int32](reeValues[0 ..< n]).toArray,
-                              n, nullable = true),
-      proc(a: RunEndEncodedArray) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor a[i].isNull.int
-        keep acc)
+    block:
+      let prep = proc(n: int): RunEndEncodedArray =
+        newRunEndEncodedArray(
+          newPrimitiveArray[int32](runEnds[0 ..< n]).toArray,
+          newPrimitiveArray[int32](reeValues[0 ..< n]).toArray,
+          n, nullable = true)
+      bench(caseName("RunEndEncodedArray", "checked", density), sizes(), prep,
+        proc(a: RunEndEncodedArray) =
+          var acc = 0
+          for i in 0 ..< a.len:
+            acc = acc xor (if a.isNull(i): 0 else: a[i].intVal)
+          keep acc)
+      bench(caseName("RunEndEncodedArray", "optional", density), sizes(), prep,
+        proc(a: RunEndEncodedArray) =
+          nullBits(a))
 
     # UnionArray (sparse)
-    naBench("UnionArray", "raw", density)
-    bench(caseName("UnionArray", "checked", density), sizes(),
-      proc(n: int): UnionArray =
+    block:
+      let prep = proc(n: int): UnionArray =
         newSparseUnionArray(
           @[newPrimitiveArray[int32](intVals[0 ..< n], validityFor(n, 0)).toArray,
             newPrimitiveArray[int32](intVals[0 ..< n], validityFor(n, 0)).toArray],
-          typeIds[0 ..< n]),
-      proc(a: UnionArray) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor (if a.isNull(i): 0 else: a.typeId(i).int)
-        keep acc)
-    bench(caseName("UnionArray", "optional", density), sizes(),
-      proc(n: int): UnionArray =
-        newSparseUnionArray(
-          @[newPrimitiveArray[int32](intVals[0 ..< n], validityFor(n, 0)).toArray,
-            newPrimitiveArray[int32](intVals[0 ..< n], validityFor(n, 0)).toArray],
-          typeIds[0 ..< n]),
-      proc(a: UnionArray) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor a[i].isNull.int
-        keep acc)
+          typeIds[0 ..< n])
+      bench(caseName("UnionArray", "checked", density), sizes(), prep,
+        proc(a: UnionArray) =
+          var acc = 0
+          for i in 0 ..< a.len:
+            acc = acc xor (if a.isNull(i): 0 else: a.typeId(i).int)
+          keep acc)
+      bench(caseName("UnionArray", "optional", density), sizes(), prep,
+        proc(a: UnionArray) =
+          nullBits(a))
 
 proc verifyMode3() =
   ## 16 elements at 50 % density: exactly 8 must be null. Prints one line per
@@ -435,22 +383,20 @@ proc verifyMode3() =
     else:
       echo a[i].get
   stderr.writeLine "nulls=" & $nulls
-  quit(if nulls == 8: 0 else: 1)
+  quit(if nulls == kN * kDensity div densityModulus: 0 else: 1)
 
 proc main() =
+  var naOnly = false
   for p in commandLineParams():
     if p == "--verify":
       verifyMode3()
     if p == "--na-only":
-      gNaOnly = true
-  if gNaOnly:
-    for layout in ["DecimalArray[int32]", "DecimalArray[int64]", "ListArray",
-                   "StructArray", "MapArray", "DictionaryArray[int32]",
-                   "RunEndEncodedArray", "UnionArray"]:
-      for density in densities:
-        naBench(layout, "raw", density)
-    for table in gNaTables:
-      echo table
+      naOnly = true
+  # run_all.sh emits the n/a tables once, from their own pass, so the per-group
+  # runs do not repeat them.
+  if naOnly:
+    for (layout, mode, density) in naCases():
+      echo naTable(layout, mode, density)
     return
 
   setup("Cross-implementation read-only comparison (saezh)")
@@ -462,7 +408,6 @@ proc main() =
   fixedBinaryCase()
   decimalCase()
   nestedCases()
-  keep sinkValue()
   finish()
 
 when isMainModule:

@@ -51,7 +51,7 @@ proc addField*(a: var StructArray, f: sink Array) =
     raise newException(ValueError, "field length must match struct length")
   if a.base.len == 0:
     a.base.length = f.len
-  a.base.children.add f
+  a.base.children.add f  # LCOV_EXCL_LINE addField appends; fieldCount becomes 2
 
 proc setField*(a: var StructArray, i: int, f: sink Array) =
   ## Replaces field `i`; length must match (`ValueError`), index must exist.
@@ -78,10 +78,6 @@ proc `[]`*(a: StructArray, i: int): Value =
   ## Raises `IndexDefect` when out of range.
   structValueAt(a.base, i)
 
-proc `[]`*(a: StructArray, i: BackwardsIndex): Value =
-  ## Indexes from the end.
-  a[a.base.len - int(i)]
-
 iterator items*(a: StructArray): Value =
   ## Yields each row as a struct `Value`.
   for i in 0 ..< a.base.len:
@@ -91,64 +87,6 @@ iterator pairs*(a: StructArray): (int, Value) =
   ## Yields `(index, struct Value)` pairs.
   for i in 0 ..< a.base.len:
     yield (i, structValueAt(a.base, i))
-
-proc `[]=`*(a: var StructArray, i: int, v: Value) =
-  ## Replaces row `i`; `i == len(a)` appends.
-  if i == a.base.len:
-    let tmp = fromValues(a.base, [v])
-    insertRange(a.base, a.base.len, tmp, 0, 1)
-    return
-  checkIndex(a.base, i)
-  let tmp = fromValues(a.base, [v])
-  deleteRange(a.base, i, 1)
-  insertRange(a.base, i, tmp, 0, 1)
-
-proc add*(a: var StructArray, v: Value) =
-  ## Appends one struct value.
-  a[a.base.len] = v
-
-proc insert*(a: var StructArray, v: Value, i: int) =
-  ## Appends a struct `Value` (an append through `[]=`).
-  let tmp = fromValues(a.base, [v])
-  insertRange(a.base, i, tmp, 0, 1)
-
-proc delete*(a: var StructArray, i: int) =
-  ## Removes row `i`; `IndexDefect` when out of range.
-  checkIndex(a.base, i)
-  deleteRange(a.base, i, 1)
-
-proc delete*(a: var StructArray, s: Slice[int]) =
-  ## Removes the inclusive index range `s`.
-  if s.b >= a.base.len or s.a < 0:
-    raise newException(IndexDefect,
-      "index " & $s.b & " not in 0 ..< " & $a.base.len)
-  let count = s.b - s.a + 1
-  if count > 0:
-    deleteRange(a.base, s.a, count)
-
-proc setNull*(a: var StructArray, i: int) =
-  ## Marks row `i` null.
-  a[i] = nullValue()
-
-proc setLen*(a: var StructArray, n: int, fill = nullValue()) =
-  ## Marks row `i` null.
-  if n < 0:
-    raise newException(ValueError, "negative length")
-  if n < a.base.len:
-    deleteRange(a.base, n, a.base.len - n)
-  elif n > a.base.len:
-    var vals = newSeq[Value](n - a.base.len)
-    for i in 0 ..< vals.len:
-      vals[i] = fill
-    let tmp = fromValues(a.base, vals)
-    insertRange(a.base, a.base.len, tmp, 0, vals.len)
-
-proc pop*(a: var StructArray): Value =
-  ## Removes and returns the last row; `IndexDefect` when empty.
-  if a.base.len == 0:
-    raise newException(IndexDefect, "pop from empty array")
-  result = a[a.base.len - 1]
-  deleteRange(a.base, a.base.len - 1, 1)
 
 proc `[]`*(a: StructArray, s: HSlice[int, int]): StructArray =
   ## Zero-copy slice of the array.

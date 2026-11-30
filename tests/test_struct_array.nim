@@ -4,9 +4,6 @@ import std/[unittest, options, sequtils]
 import saezh
 import ./helpers
 
-proc named(t: typedesc, vals: seq): Array =
-  discard
-
 suite "StructArray":
   ltest "construction and names":
     var f1 = newPrimitiveArray[int32]([1'i32, 2]).toArray

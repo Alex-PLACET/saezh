@@ -3,8 +3,6 @@ import saezh/integration/json_reader
 import saezh
 import ../helpers
 
-const jsonDir = currentSourcePath.parentDir / "jsons"
-
 type
   ExportSchemaFn = proc (jsonPath: cstring, o: ptr ArrowSchema): cstring
     {.cdecl.}
@@ -15,12 +13,6 @@ type
   ImportBatchFn = proc (jsonPath: cstring, numBatch: cint,
                         batch: ptr ArrowArray): cstring {.cdecl.}
   BytesAllocatedFn = proc (): int64 {.cdecl.}
-
-proc jsonPaths(): seq[string] =
-  for kind, path in walkDir(jsonDir):
-    if kind == pcFile and path.endsWith(".json"):
-      result.add path
-  result.sort()
 
 suite "C data integration library":
   let libPath = getEnv("SAEZH_INTEGRATION_LIB")
@@ -76,7 +68,7 @@ suite "C data integration library":
         check bytesAllocated() == base
 
     test "mismatched batch is reported":
-      let path = jsonDir / "primitive.json"
+      let path = jsonDir() / "primitive.json"
       var batch: ArrowArray
       let err = exportBatch(path.cstring, cint(0), addr batch)
       check err == nil
@@ -92,10 +84,10 @@ suite "C data integration library":
 
     test "nil pointers report the documented messages":
       var schema: ArrowSchema
-      check $exportSchema(jsonDir.cstring, nil) == "Schema is null"
-      check $importSchema(jsonDir.cstring, nil) == "Schema is null"
+      check $exportSchema(jsonDir().cstring, nil) == "Schema is null"
+      check $importSchema(jsonDir().cstring, nil) == "Schema is null"
       var batch: ArrowArray
-      check $exportBatch(jsonDir.cstring, cint(0), nil) == "Batch is null"
-      check $importBatch(jsonDir.cstring, cint(0), nil) == "Batch is null"
+      check $exportBatch(jsonDir().cstring, cint(0), nil) == "Batch is null"
+      check $importBatch(jsonDir().cstring, cint(0), nil) == "Batch is null"
       check schema.release == nil
       check batch.release == nil

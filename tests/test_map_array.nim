@@ -83,3 +83,14 @@ suite "MapArray":
     var m2 = newMapArray(newStringArray(@["a"]).toArray,
                          newPrimitiveArray[int32]([1'i32]).toArray, [0, 1])
     check m == m2
+
+suite "Map value validation":
+  ltest "a map value with mismatched key and value counts is rejected":
+    var tmpl = newEmptyArray(dataType(dtMap),
+      children = @[newEmptyArray(dataType(dtStruct),
+        children = @[newEmptyArray(dataType(dtNull)),
+                     newEmptyArray(dataType(dtNull))])])
+    let bad = Value(kind: dtMap, mapKeys: @[toValue(1'i32)],
+                    mapVals: @[])
+    expect ValueError:
+      discard fromValues(tmpl, [bad])

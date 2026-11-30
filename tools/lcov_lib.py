@@ -1,5 +1,4 @@
 """Shared helpers for post-processing lcov tracefiles (see the tools using it)."""
-import sys
 
 def load_records(path):
     """Return (file order, {file: {line: hit_count}})."""

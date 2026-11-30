@@ -1,15 +1,7 @@
 ## `PrimitiveArray[T]`: fixed-width primitive values.
 
 proc primitiveValuesBuffer[T: PrimitiveType](values: openArray[T]): Buffer =
-  when T is bool:
-    var bits: seq[bool]
-    for v in values:
-      bits.add v
-    packBits(bits)
-  elif T is DaysTimeInterval or T is MonthDayNanoInterval:
-    toBuffer(values)
-  else:
-    toBuffer(values)
+  when T is bool: packBits(values) else: toBuffer(values)
 
 template rawPrimitiveValue(T: typedesc, data: pointer, physical: int): untyped =
   when T is bool:
@@ -41,19 +33,8 @@ proc newPrimitiveArray*[T: PrimitiveType](values: openArray[T],
   ## An empty `validity` means all values are valid; a different length raises
   ## `ValueError`.
   checkValidity(validity, values.len)
-  var nulls = 0
-  for v in validity:
-    if not v:
-      inc nulls
-  var bufs: seq[Buffer]
-  if nulls > 0:
-    bufs.add packBits(validity)
-  else:
-    bufs.add newBuffer(0)
-  bufs.add primitiveValuesBuffer(values)
+  var bufs = @[packValidity(validity), primitiveValuesBuffer(values)]
   result.base = newArrayFromBuffers(dataType(arrowKind(T)), values.len, bufs)
-  if nullable:
-    result.base.flags = {afNullable}
   result = withSchema(result, name, metadata, nullable)
 
 proc newPrimitiveArray*[T: PrimitiveType](values: openArray[Option[T]],
@@ -62,23 +43,12 @@ proc newPrimitiveArray*[T: PrimitiveType](values: openArray[Option[T]],
   ## Builds an array from optional values; `none(T)` becomes a null slot.
   var raw = newSeq[T](values.len)
   var validity = newSeq[bool](values.len)
-  var nulls = 0
   for i, v in values:
     if v.isSome:
       raw[i] = v.get
       validity[i] = true
-    else:
-      inc nulls
-  var bufs: seq[Buffer]
-  if nulls > 0:
-    bufs.add packBits(validity)
-  else:
-    bufs.add newBuffer(0)
-  bufs.add primitiveValuesBuffer(raw)
-  result.base = newArrayFromBuffers(dataType(arrowKind(T)), values.len, bufs)
-  if nullable:
-    result.base.flags = {afNullable}
-  result = withSchema(result, name, metadata, nullable)
+  withSchema(newPrimitiveArray(raw, validity, nullable = false), name, metadata,
+             nullable)
 
 proc newPrimitiveArray*[T: PrimitiveType](data: sink Buffer, length: int,
     validity: sink Buffer = Buffer(), nullable = true, name = "",
@@ -87,8 +57,6 @@ proc newPrimitiveArray*[T: PrimitiveType](data: sink Buffer, length: int,
   ## valid) and `data` must hold at least `length` values.
   var bufs = @[validity, data]
   result.base = newArrayFromBuffers(dataType(arrowKind(T)), length, bufs)
-  if nullable:
-    result.base.flags = {afNullable}
   result = withSchema(result, name, metadata, nullable)
 
 # --- read header ------------------------------------------------------------
@@ -105,7 +73,7 @@ template readHeader*[T: PrimitiveType](a: PrimitiveArray[T]):
   ##
   ## ```nim
   ## let h = a.readHeader          # once, before the loop
-  ## for i in 0 ..< h.headerLen:
+  ## for i in 0 ..< h.length:
   ##   checksum = checksum xor h.readAt(i)
   ## ```
   makeReadHeader[T](a.base)
@@ -153,13 +121,7 @@ template value*[T: PrimitiveType](a: PrimitiveArray[T], i: int,
   block:
     let source = unsafeAddr(a.asArray)
     let index = i
-    let limit =
-      if bound < 0:
-        source[].length
-      elif bound <= source[].length:
-        bound                      # caller's bound, verified against the array
-      else:
-        raise newException(IndexDefect, "bound out of bounds")
+    let limit = checkedLimit(bound, source[].length)
     when T is bool:
       var v: T
       if index < 0 or index >= limit:
@@ -187,9 +149,9 @@ iterator primitiveValidity(bitmap: pointer, start, length: int): bool =
   var physical = uint(start)
   var remaining = length
   while remaining > 0:
-    let skip = int(physical and 7)
-    let count = min(8 - skip, remaining)
-    var bits = bytes[cast[int](physical shr 3)] shr skip
+    let skip = int(physical and bitIndexMask)
+    let count = min(bitsPerByte - skip, remaining)
+    var bits = bytes[cast[int](physical shr byteIndexShift)] shr skip
     for bit in 0 ..< count:
       yield (bits and 1) != 0
       bits = bits shr 1
@@ -247,13 +209,7 @@ iterator rawValues*[T: PrimitiveType](a: PrimitiveArray[T], n: int): T =
   if n > 0:
     let h = a.readHeader
     for i in 0 ..< n:
-      when T is bool:
-        yield T(getBit(h.data, cast[int](uint(h.bitOffset) + uint(i))))
-      else:
-        var v: T
-        copyMem(addr v, cast[pointer](cast[uint](h.data) +
-          uint(i) * uint(sizeof(T))), sizeof(T))
-        yield v
+      yield readRawAt(h, i)
 
 iterator validity*[T: PrimitiveType](a: PrimitiveArray[T]): bool =
   ## Iterates the validity bitmap as booleans (true = valid).
@@ -314,12 +270,14 @@ proc appendSlot[T: PrimitiveType](a: var PrimitiveArray[T], v: Option[T]) =
   let physical = a.base.offset + a.base.len
   if v.isNone or a.base.nullCount > 0 or a.base.buffers[0].len > 0:
     materializeValidity(a.base)
-    a.base.buffers[0].setLen(max((physical + 8) shr 3, a.base.buffers[0].len))
+    a.base.buffers[0].setLen(max(bytesForBits(physical + 1),
+                                  a.base.buffers[0].len))
     setBit(a.base.buffers[0].dataPtr, physical, v.isSome)
   if v.isNone:
     inc a.base.nullCount
   when T is bool:
-    a.base.buffers[1].setLen(max((physical + 8) shr 3, a.base.buffers[1].len))
+    a.base.buffers[1].setLen(max(bytesForBits(physical + 1),
+                                  a.base.buffers[1].len))
     setBit(a.base.buffers[1].dataPtr, physical, v.isSome and v.get)
   else:
     # The payload is written for nulls too (as `default(T)`), matching the
@@ -378,55 +336,18 @@ proc insert*[T: PrimitiveType](a: var PrimitiveArray[T], vals: openArray[T],
   var tmp = newPrimitiveArray(vals, nullable = false)
   insertRange(a.base, i, tmp.base, 0, vals.len)
 
-proc delete*[T: PrimitiveType](a: var PrimitiveArray[T], i: int) =
-  ## Removes element `i`; raises `IndexDefect` when out of range.
-  checkIndex(a.base, i)
-  deleteRange(a.base, i, 1)
-
-proc delete*[T: PrimitiveType](a: var PrimitiveArray[T], s: Slice[int]) =
-  ## Removes the inclusive slice `s`; raises `IndexDefect` when it exceeds the
-  ## array.
-  if s.b >= a.base.len or s.a < 0:
-    raise newException(IndexDefect,
-      "index " & $s.b & " not in 0 ..< " & $a.base.len)
-  let count = s.b - s.a + 1
-  if count > 0:
-    deleteRange(a.base, s.a, count)
-
 proc setLen*[T: PrimitiveType](a: var PrimitiveArray[T], n: int,
                                fill: Option[T] = none(T)) =
   ## Resizes to `n`, growing with `fill` (null by default).
   ##
   ## Raises `ValueError` for a negative length.
-  if n < 0:
-    raise newException(ValueError, "negative length")
-  if n < a.base.len:
-    deleteRange(a.base, n, a.base.len - n)
-  elif n > a.base.len:
-    var vals = newSeq[Option[T]](n - a.base.len)
-    for i in 0 ..< vals.len:
-      vals[i] = fill
-    a.add(vals)
-
-proc pop*[T: PrimitiveType](a: var PrimitiveArray[T]): Option[T] =
-  ## Removes and returns the last element; raises `IndexDefect` when empty.
-  if a.base.len == 0:
-    raise newException(IndexDefect, "pop from empty array")
-  result = a[a.base.len - 1]
-  deleteRange(a.base, a.base.len - 1, 1)
-
-proc `[]`*[T: PrimitiveType](a: PrimitiveArray[T], i: BackwardsIndex): Option[T] =
-  ## Indexes from the end (`a[^1]` is the last element).
-  a[a.base.len - int(i)]
+  resizeWith(a, n, fill)
 
 # --- timezone ---------------------------------------------------------------
 
 template timestampType(T: typedesc): bool =
-  when T is TimestampSeconds or T is TimestampMilliseconds or
-       T is TimestampMicroseconds or T is TimestampNanoseconds:
-    true
-  else:
-    false
+  T is TimestampSeconds or T is TimestampMilliseconds or
+    T is TimestampMicroseconds or T is TimestampNanoseconds
 
 proc timezone*[T: PrimitiveType](a: PrimitiveArray[T]): string =
   ## Timezone of a timestamp array; empty for other kinds.

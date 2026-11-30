@@ -1,13 +1,21 @@
 ## Hand-built ArrowArray / ArrowSchema producers with counting releases.
 ## Memory comes from `allocShared0`, so it is not tracked by `bytesAllocated`.
 
-import std/[options]
 import saezh
 
-const EIO_TEST* = cint(5)
+const
+  EIO_TEST* = cint(5)
+    ## POSIX `EIO`, used by the failing-stream fixture.
+  EINVAL_TEST* = cint(22)
+    ## POSIX `EINVAL`, the code the stream callbacks return on bad arguments.
 
 var foreignArrayReleases* = 0
 var foreignSchemaReleases* = 0
+
+proc resetForeignCounters*() =
+  ## Zeroes both release counters before a test that asserts on them.
+  foreignArrayReleases = 0
+  foreignSchemaReleases = 0
 
 proc countingArrayRelease(a: ptr ArrowArray) {.cdecl, gcsafe, raises: [].} =
   inc foreignArrayReleases

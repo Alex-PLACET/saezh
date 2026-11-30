@@ -21,7 +21,7 @@ proc main() =
           proc(n: int): (Buffer, int) = (bmp, n),
           proc(d: (Buffer, int)) =
             keep countClearBits(d[0].dataPtr, 0, d[1]))
-  let zeros = newBuffer((full + 7) shr 3)
+  let zeros = newBuffer(bytesForBits(full))
   bench("countClearBits all clear", sizes,
         proc(n: int): (Buffer, int) = (zeros, n),
         proc(d: (Buffer, int)) =
@@ -34,7 +34,7 @@ proc main() =
 
   var vals = newSeq[int32](full)
   for i in 0 ..< full:
-    vals[i] = int32(i and 0x3f)
+    vals[i] = int32(i and valueMask)
   let bmp = bitmap(50, full)
   bench("nullCount on construction", sizes,
         proc(n: int): (seq[int32], seq[bool]) =
@@ -51,7 +51,6 @@ proc main() =
           var b = a
           materializeValidity(b)
           keep b.buffers[0].len)
-  keep sinkValue()
   finish()
 
 when isMainModule:

@@ -7,15 +7,20 @@ requires "nim >= 2.2.0"
 
 import std/[os, strutils, algorithm, parseutils]
 
-proc sanitizeFlags(prefix, ccflags, ldflags: string): string =
-  ## Nim flags that must reach both the C compiler and the linker.
-  prefix & " --passC:\"" & ccflags & "\" --passL:\"" & ldflags & "\""
+const
+  minCoverage = 99.9
+    ## Line-coverage gate, in percent.
+  lcovIgnore = "unused,mismatch,inconsistent,source,empty,format,gcov"
+    ## lcov warnings that never indicate a real problem here.
+  genhtmlIgnore = lcovIgnore & ",unmapped,range"
+    ## `genhtml` adds two warnings of its own.
 
-proc nimc(file, outName, extra: string) =
-  exec "nim c --hints:off --path:src --path:tests --nimcache:build/nimcache/" &
-    outName & " -o:build/bin/" & outName & " " & extra & " " & file
+proc nimc(file, outName, extra: string, dir = "build",
+          paths = "--path:src --path:tests", env = "") =
+  exec env & "nim c --hints:off " & paths & " --nimcache:" & dir & "/nimcache/" &
+    outName & " -o:" & dir & "/bin/" & outName & " " & extra & " " & file
 
-proc testFiles(): seq[string] =
+proc unitTestFiles(): seq[string] =
   for kind, path in walkDir("tests"):
     if kind == pcFile and path.extractFilename.startsWith("test_") and
         path.endsWith(".nim"):
@@ -28,13 +33,13 @@ proc integrationLibPath(): string =
   dir / ("c_data_integration" & ext)
 
 task test, "Run all unit tests":
-  for f in testFiles():
+  for f in unitTestFiles():
     let name = f.extractFilename.changeFileExt("")
     nimc(f, name, "-r")
 
 task integrationLib, "Build the C Data integration shared library":
   let outPath = integrationLibPath()
-  exec "mkdir -p " & outPath.parentDir
+  mkDir(outPath.parentDir)
   exec "nim c --app:lib -d:release --hints:off --path:src" &
     " --nimcache:build/nimcache/c_data_integration" &
     " -o:" & outPath & " " & getEnv("SAEZH_LIB_FLAGS", "") &
@@ -44,38 +49,33 @@ task testIntegration, "Run the Arrow integration JSON tests":
   exec "nimble integrationLib"
   nimc("tests/integration/test_json_reader.nim", "test_json_reader", "-r")
   let lib = integrationLibPath().absolutePath
-  exec "SAEZH_INTEGRATION_LIB=" & lib & " nim c -r --hints:off --path:src --path:tests" &
-    " --nimcache:build/nimcache/test_c_data_integration" &
-    " -o:build/bin/test_c_data_integration tests/integration/test_c_data_integration.nim"
+  nimc("tests/integration/test_c_data_integration.nim",
+       "test_c_data_integration", "-r",
+       env = "SAEZH_INTEGRATION_LIB=" & lib & " ")
 
-proc unitTestFiles(): seq[string] =
-  for kind, path in walkDir("tests"):
-    if kind == pcFile and path.extractFilename.startsWith("test_") and
-        path.endsWith(".nim"):
-      result.add path
-  result.sort()
-
-task coverage, "Measure line coverage (gcc + lcov), fail below 99.9%":
-  exec "mkdir -p build/coverage/bin build/coverage/nimcache"
+task coverage, "Measure line coverage (gcc + lcov), fail below " &
+    $minCoverage & "%":
+  # Stale .gcda/.gcno from an earlier build would be merged into this capture
+  # with the line numbers of the sources as they were then; start clean.
+  exec "rm -rf build/coverage/nimcache build/coverage/bin"
+  mkDir("build/coverage/bin")
+  mkDir("build/coverage/nimcache")
   var files = unitTestFiles()
   files.add "tests/integration/test_json_reader.nim"
   for f in files:
     let name = f.extractFilename.changeFileExt("")
-    exec "nim c -r --cc:gcc --debugger:native --lineDir:on --opt:none" &
-      " --path:src --path:tests --passC:--coverage --passL:--coverage" &
-      " --nimcache:build/coverage/nimcache/" & name &
-      " -o:build/coverage/bin/" & name & " " & f
+    nimc(f, name,
+         "-r --cc:gcc --debugger:native --lineDir:on --opt:none" &
+           " --passC:--coverage --passL:--coverage",
+         dir = "build/coverage")
   exec "lcov --capture --directory build/coverage/nimcache" &
-    " -o build/coverage/all.info" &
-    " --ignore-errors mismatch,inconsistent,source,unused,empty,format,gcov"
+    " -o build/coverage/all.info --ignore-errors " & lcovIgnore
   exec "lcov --extract build/coverage/all.info '*/src/saezh/*'" &
-    " -o build/coverage/raw.info" &
-    " --ignore-errors unused,mismatch,inconsistent,source,empty,format,gcov"
+    " -o build/coverage/raw.info --ignore-errors " & lcovIgnore
   # Exclude the `--app:lib` entry point (built and tested separately).
   exec "lcov --remove build/coverage/raw.info" &
     " '*/src/saezh/integration/c_data_integration.nim'" &
-    " -o build/coverage/scoped.info" &
-    " --ignore-errors unused,mismatch,inconsistent,source,empty,format,gcov"
+    " -o build/coverage/scoped.info --ignore-errors " & lcovIgnore
   # gcc emits zero-count records for non-instruction lines (blank lines, type
   # and field declarations, enum member lists, the `else:` token). Drop exactly
   # those so the percentage reflects executable code only; every executable line
@@ -86,9 +86,9 @@ task coverage, "Measure line coverage (gcc + lcov), fail below 99.9%":
   # This must run last: `lcov --remove` would regenerate the records.
   exec "python3 tools/verify_hits.py build/coverage/filtered.info build/coverage/saezh.info"
   exec "genhtml build/coverage/saezh.info -o build/coverage/html" &
-    " --ignore-errors source,unmapped,mismatch,inconsistent,empty,format,gcov,range"
+    " --ignore-errors " & genhtmlIgnore
   let summary = gorgeEx("lcov --summary build/coverage/saezh.info" &
-    " --ignore-errors unused,mismatch,inconsistent,source,empty,format,gcov")
+    " --ignore-errors " & lcovIgnore)
   # lcov prints the rate as `  lines.......: NN.N% (a of b lines)`; take the last
   # such line so warning text cannot shadow it.
   var pct = -1.0
@@ -104,20 +104,21 @@ task coverage, "Measure line coverage (gcc + lcov), fail below 99.9%":
           except ValueError:
             discard
   echo "coverage ", pct, "%"
-  if pct < 99.9:
-    echo "coverage ", pct, "% < 99.9% (remaining gaps: tools/unreachable.txt)"
+  if pct < minCoverage:
+    echo "coverage ", pct, "% < ", minCoverage,
+         "% (uncovered lines: build/coverage/html)"
     quit(QuitFailure)
 
 task bench, "Run benchmarks in release mode (-- --quick for small sizes)":
-  exec "mkdir -p build/bench/bin build/bench/nimcache"
+  mkDir("build/bench/bin")
+  mkDir("build/bench/nimcache")
   var args = ""
   for a in commandLineParams(): args.add " " & quoteShell(a)
   for f in ["bench_primitive", "bench_null_count", "bench_fixed_binary",
             "bench_string", "bench_nested", "bench_cdata", "bench_json",
             "bench_ops"]:
-    exec "nim c -d:release --hints:off --path:src --path:benchmarks" &
-      " --nimcache:build/bench/nimcache/" & f &
-      " -o:build/bench/bin/" & f & " benchmarks/" & f & ".nim"
+    nimc("benchmarks/" & f & ".nim", f, "-d:release", dir = "build/bench",
+         paths = "--path:src --path:benchmarks")
     exec "build/bench/bin/" & f & args
 
 task benchCross, "Run the three-way read-only benchmark (needs Arrow + Sparrow Release builds)":
@@ -137,16 +138,17 @@ task sanitize, "Run unit tests under ASan/UBSan (clang)":
   ## The integration shared library is loaded through `dlopen`, which cannot
   ## share one ASan runtime with the test executable reliably; the library's
   ## code paths are covered by the sanitized unit tests instead.
-  exec "mkdir -p build/sanitize/bin build/sanitize/nimcache"
+  mkDir("build/sanitize/bin")
+  mkDir("build/sanitize/nimcache")
   const flags = "-fsanitize=address,undefined -fno-omit-frame-pointer " &
     "-fno-sanitize-recover=undefined"
   for f in unitTestFiles():
     let name = f.extractFilename.changeFileExt("")
-    exec "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 nim c -r --cc:clang" &
-      " -d:useMalloc --debugger:native --path:src --path:tests" &
-      " --passC:\"" & flags & "\" --passL:\"-fsanitize=address,undefined\"" &
-      " --nimcache:build/sanitize/nimcache/" & name &
-      " -o:build/sanitize/bin/" & name & " " & f
+    nimc(f, name,
+         "-r --cc:clang -d:useMalloc --debugger:native" &
+           " --passC:\"" & flags & "\" --passL:\"-fsanitize=address,undefined\"",
+         dir = "build/sanitize",
+         env = "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 ")
 
 task archery, "Run the archery cross-implementation test in Docker":
   exec "bash ci/run_archery.sh"

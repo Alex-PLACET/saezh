@@ -6,14 +6,6 @@ import saezh
 import ./helpers
 import ./foreign
 
-proc releaseIfNeeded(a: var ArrowArray) =
-  if a.release != nil:
-    a.release(addr a)
-
-proc releaseIfNeeded(s: var ArrowSchema) =
-  if s.release != nil:
-    s.release(addr s)
-
 suite "C data export/import round trip":
   ltest "primitive int32":
     var a = newPrimitiveArray[int32]([1'i32, 2, 3], name = "col",
@@ -261,8 +253,7 @@ suite "C data export/import round trip":
 
 suite "C data import from foreign producers":
   ltest "offset and computed null count":
-    foreignArrayReleases = 0
-    foreignSchemaReleases = 0
+    resetForeignCounters()
     var arr = makeForeignInt32([1'i32, 2, 3], [1], offset = 1)
     var sch = makeSchema("i")
     let imported = importArrow(arr, sch)
@@ -274,7 +265,7 @@ suite "C data import from foreign producers":
     check foreignSchemaReleases == 1
 
   ltest "foreign memory stays alive until the last reference dies":
-    foreignArrayReleases = 0
+    resetForeignCounters()
     var arr = makeForeignInt32([1'i32, 2])
     var sch = makeSchema("i")
     block:
@@ -287,7 +278,7 @@ suite "C data import from foreign producers":
     check foreignArrayReleases == 1
 
   ltest "copy is owned and outlives the import":
-    foreignArrayReleases = 0
+    resetForeignCounters()
     var arr = makeForeignInt32([7'i32, 8])
     var sch = makeSchema("i")
     let imported = importArrow(arr, sch)
@@ -310,8 +301,7 @@ suite "C data import from foreign producers":
     check snapshot == 1'i32
 
   ltest "importArrowView never releases and COWs":
-    foreignArrayReleases = 0
-    foreignSchemaReleases = 0
+    resetForeignCounters()
     var arr = makeForeignInt32([5'i32, 6])
     var sch = makeSchema("i")
     var imported = importArrowView(addr arr, addr sch)
@@ -323,7 +313,7 @@ suite "C data import from foreign producers":
     check imported.buffers[1].kind == bkOwned
 
   ltest "importArrowArray leaves the schema alive":
-    foreignSchemaReleases = 0
+    resetForeignCounters()
     var arr = makeForeignInt32([1'i32])
     var sch = makeSchema("i")
     let imported = importArrowArray(arr, sch)

@@ -10,11 +10,13 @@
 # output is preserved in build/bench/cross/reads, the checksum blocks are
 # diffed, and the tables plus checksums land in reads.md beside them.
 #
-# Eight modes per (offset, null density): the five original paths plus
-# raw-view-indexed, raw-view-full and raw-indexed-checked. raw-indexed-checked's
-# Arrow side is a benchmark-local bounds-checked accessor (uint64 compare then
-# Value), not an Arrow native API; the Arrow driver checks negative and length
-# indices before timing. Nim's bounds are covered by test_primitive_value.nim.
+# Twelve modes per (offset, null density): raw-indexed, checked-indexed,
+# optional-indexed, raw-scan, optional-scan, raw-view-indexed, raw-view-full,
+# raw-view-prefix, raw-view-bound, raw-mutable-scan, raw-indexed-bound and
+# raw-indexed-checked. raw-indexed-checked's Arrow side is a benchmark-local
+# bounds-checked accessor (uint64 compare then Value), not an Arrow native API;
+# the Arrow driver checks negative and length indices before timing. Nim's
+# bounds are covered by test_primitive_value.nim.
 #
 # Optional filtering (one substring match, forwarded to both drivers; the
 # checksum pass still covers every case):
@@ -26,20 +28,18 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 OUT="$ROOT/build/bench/cross/reads"
 mkdir -p "$OUT"
 
-ARROW_CPP="${ARROW_CPP:-/home/alexisp/Documents/Dev2/arrow/cpp}"
-ARROW_LIB="$ARROW_CPP/build/bench-release/release"
+require_lib "$ARROW_LIB/libarrow.so" ARROW_CPP
 
-if [[ ! -e "$ARROW_LIB/libarrow.so" ]]; then
-  echo "missing: $ARROW_LIB/libarrow.so" >&2
-  echo "build Arrow first (see benchmarks/RESULTS-cross.md) or set ARROW_CPP." >&2
-  exit 1
-fi
+readonly slots=16381
+readonly preferred_cpu=18
 
-# Pin to one allowed CPU. Default: CPU18 when the current affinity allows it
-# (the id earlier saezh measurements used), else the first allowed id.
+# Pin to one allowed CPU: `preferred_cpu` when the current affinity allows it,
+# else the first allowed id.
 first_allowed_cpu() {
   local list part a b i
   local -a ids parts
@@ -55,7 +55,9 @@ first_allowed_cpu() {
       ids+=("$part")
     fi
   done
-  for i in "${ids[@]}"; do [[ $i == 18 ]] && { echo 18; return; }; done
+  for i in "${ids[@]}"; do
+    [[ $i == "$preferred_cpu" ]] && { echo "$preferred_cpu"; return; }
+  done
   echo "${ids[0]:-0}"
 }
 CPU="${CPU:-$(first_allowed_cpu)}"
@@ -68,8 +70,8 @@ ARGS=("$@")
 SRC="$ROOT/benchmarks/cross"
 
 echo "building bench_arrow_reads (-O3)..." >&2
-g++ -std=c++20 -O3 -DNDEBUG \
-  -I "$ARROW_CPP/src" -I "$ARROW_CPP/build/bench-release/src" \
+g++ "${CXXFLAGS_COMMON[@]}" \
+  -I "$ARROW_CPP/src" -I "$ARROW_BUILD/src" \
   -o "$OUT/bench_arrow_reads" "$SRC/bench_arrow_reads.cpp" \
   -L "$ARROW_LIB" -larrow -Wl,-rpath,"$ARROW_LIB"
 
@@ -112,14 +114,27 @@ if ! diff -u <(extract_sums "$OUT/arrow.log") <(extract_sums "$OUT/nim.log") \
 fi
 rm -f "$OUT/checksums.diff"
 
+# One row per case: the median ns/element of the fixed `slots` size.
+extract_timings() {
+  awk -v size="$slots" '
+    /^### / { name = substr($0, 5); next }
+    $0 ~ "^\\| " size " \\|" {
+      split($0, f, "|");
+      gsub(/ /, "", f[5]);
+      print name "\t" f[5];
+    }
+  ' "$1" | LC_ALL=C sort
+}
+
 {
   echo "# Int32 reads: Arrow C++ vs saezh"
   echo
   echo "Command: \`bash benchmarks/cross/run_reads.sh ${ARGS[*]:-}\`"
   echo "Pinned to CPU $CPU; g++ -O3 -DNDEBUG; Nim -d:release -O3 with runtime checks on."
-  echo "Slots: 16381, physical offsets 0 and 5, null densities 0/10/50/90."
+  echo "Slots: $slots, physical offsets 0 and 5, null densities 0/10/50/90."
   echo "Modes: raw-indexed, checked-indexed, optional-indexed, raw-scan, optional-scan,"
-  echo "raw-view-indexed, raw-view-full, raw-indexed-checked."
+  echo "raw-view-indexed, raw-view-full, raw-view-prefix, raw-view-bound,"
+  echo "raw-mutable-scan, raw-indexed-bound, raw-indexed-checked."
   echo "raw-indexed-checked's Arrow accessor is benchmark-local (uint64 bound check + Value), not an Arrow API."
   echo "ns/element; medians of 5 repetitions, each >=50 ms, after one warmup."
   echo
@@ -138,22 +153,8 @@ WHY
   echo "|---|---:|---:|---:|"
   # Each log has one "### <case>" section per case with a single data row; join
   # the two on the case name so every row is a matched comparison.
-  awk '
-    /^### / { name = substr($0, 5); next }
-    /^\| 16381 \|/ {
-      split($0, f, "|");
-      gsub(/ /, "", f[5]);
-      print name "\t" f[5];
-    }
-  ' "$OUT/nim.log" | LC_ALL=C sort > "$OUT/nim.tsv"
-  awk '
-    /^### / { name = substr($0, 5); next }
-    /^\| 16381 \|/ {
-      split($0, f, "|");
-      gsub(/ /, "", f[5]);
-      print name "\t" f[5];
-    }
-  ' "$OUT/arrow.log" | LC_ALL=C sort > "$OUT/arrow.tsv"
+  extract_timings "$OUT/nim.log" > "$OUT/nim.tsv"
+  extract_timings "$OUT/arrow.log" > "$OUT/arrow.tsv"
   if [[ ! -s "$OUT/nim.tsv" || ! -s "$OUT/arrow.tsv" ]]; then
     echo "no timed cases matched the filter" >&2
     exit 1

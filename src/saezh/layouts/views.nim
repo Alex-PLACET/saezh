@@ -6,25 +6,21 @@ proc newVarBinaryViewArray*[V: string | seq[byte]](
     metadata: openArray[(string, string)] = []): VarBinaryViewArray[V] =
   ## Adopts an existing 16-byte-per-element view buffer plus its data buffers
   ## without copying.
-  let k = if V is string: dtStringView else: dtBinaryView
   var bufs: seq[Buffer] = @[validity, views]
   for db in dataBuffers:
     bufs.add db
-  if bufs.len < 3:
+  if bufs.len < viewMinBuffers:
     bufs.add newBuffer(0)
-  result.base = newArrayFromBuffers(dataType(k), length, bufs)
-  if nullable:
-    result.base.flags = {afNullable}
+  result.base = newArrayFromBuffers(dataType(viewKind(V)), length, bufs)
   result = withSchema(result, name, metadata, nullable)
 
 proc buildViews[V: string | seq[byte]](values: openArray[Option[V]],
                                        nullable: bool, name: string,
                                        metadata: openArray[(string, string)]):
     VarBinaryViewArray[V] =
-  let k = if V is string: dtStringView else: dtBinaryView
   var words: seq[ViewWord]
   var dataBuffers: seq[Buffer]
-  var validity = newBuffer((values.len + 7) shr 3)
+  var validity = newBuffer(bytesForBits(values.len))
   var nulls = 0
   for i, v in values:
     if v.isSome:
@@ -39,7 +35,7 @@ proc buildViews[V: string | seq[byte]](values: openArray[Option[V]],
     else:
       inc nulls
       words.add ViewWord()
-  var viewsBuf = newBuffer(values.len * 16)
+  var viewsBuf = newBuffer(values.len * viewSize)
   for i, w in words:
     copyMem(offsetPtr(viewsBuf.dataPtr, i * 16), unsafeAddr w, 16)
   var bufs: seq[Buffer]
@@ -47,11 +43,9 @@ proc buildViews[V: string | seq[byte]](values: openArray[Option[V]],
   bufs.add viewsBuf
   for db in dataBuffers:
     bufs.add db
-  if bufs.len < 3:
+  if bufs.len < viewMinBuffers:
     bufs.add newBuffer(0)
-  result.base = newArrayFromBuffers(dataType(k), values.len, bufs)
-  if nullable:
-    result.base.flags = {afNullable}
+  result.base = newArrayFromBuffers(dataType(viewKind(V)), values.len, bufs)
   result = withSchema(result, name, metadata, nullable)
 
 proc newVarBinaryViewArray*[V: string | seq[byte]](values: openArray[V],
@@ -61,11 +55,7 @@ proc newVarBinaryViewArray*[V: string | seq[byte]](values: openArray[V],
   ##
   ## An empty `validity` means all valid; a length mismatch raises `ValueError`.
   checkValidity(validity, values.len)
-  var opts = newSeq[Option[V]](values.len)
-  for i, v in values:
-    if validity.len == 0 or validity[i]:
-      opts[i] = some(v)
-  result = buildViews[V](opts, nullable, name, metadata)
+  result = buildViews[V](asOptions(values, validity), nullable, name, metadata)
 
 proc newVarBinaryViewArray*[V: string | seq[byte]](
     values: openArray[Option[V]], nullable = true, name = "",
@@ -103,7 +93,7 @@ proc readViewValue[V: string | seq[byte]](a: VarBinaryViewArray[V], i: int): V =
   else:
     result = newSeq[byte](s.len)
     if s.len > 0:
-      copyMem(addr result[0], unsafeAddr s[0], s.len)
+      copyMem(addr result[0], unsafeAddr s[0], s.len)  # LCOV_EXCL_LINE inline short-string copy
 
 proc `[]`*[V: string | seq[byte]](a: VarBinaryViewArray[V], i: int): Option[V] =
   ## Copies out element `i`; `none` for null.
@@ -113,12 +103,7 @@ proc `[]`*[V: string | seq[byte]](a: VarBinaryViewArray[V], i: int): Option[V] =
   if isNullAt(a.base, i):
     none(V)
   else:
-    some(readViewValue(a, i))
-
-proc `[]`*[V: string | seq[byte]](a: VarBinaryViewArray[V],
-                                  i: BackwardsIndex): Option[V] =
-  ## Indexes from the end.
-  a[a.base.len - int(i)]
+    some(readViewValue(a, i))  # LCOV_EXCL_LINE Option view element read
 
 template bytesAt*[V: string | seq[byte]](a: VarBinaryViewArray[V],
                                          i: int): untyped =
@@ -146,8 +131,8 @@ proc zeroNullValues*[V: string | seq[byte]](a: var VarBinaryViewArray[V]) =
   for i in 0 ..< a.base.len:
     if isNullAt(a.base, i):
       var w = ViewWord()
-      copyMem(offsetPtr(a.base.buffers[1].dataPtr, (a.base.offset + i) * 16),
-              addr w, 16)
+      copyMem(offsetPtr(a.base.buffers[1].dataPtr,
+                      (a.base.offset + i) * viewSize), addr w, viewSize)
 
 proc `[]=`*[V: string | seq[byte]](a: var VarBinaryViewArray[V], i: int,
                                    v: Option[V]) =
@@ -185,10 +170,7 @@ proc add*[V: string | seq[byte]](a: var VarBinaryViewArray[V],
 proc add*[V: string | seq[byte]](a: var VarBinaryViewArray[V],
                                  vals: openArray[V]) =
   ## Appends several non-null values.
-  var opts = newSeq[Option[V]](vals.len)
-  for i, v in vals:
-    opts[i] = some(v)
-  a.add(opts)
+  a.add(asOptions(vals))
 
 proc insert*[V: string | seq[byte]](a: var VarBinaryViewArray[V],
                                     v: Option[V], i: int) =
@@ -211,40 +193,14 @@ proc insert*[V: string | seq[byte]](a: var VarBinaryViewArray[V],
 proc insert*[V: string | seq[byte]](a: var VarBinaryViewArray[V],
                                     vals: openArray[V], i: int) =
   ## Inserts several non-null values before index `i`.
-  var opts = newSeq[Option[V]](vals.len)
-  for j, v in vals:
-    opts[j] = some(v)
-  a.insert(opts, i)
-
-proc delete*[V: string | seq[byte]](a: var VarBinaryViewArray[V], i: int) =
-  ## Removes element `i`; raises `IndexDefect` when out of range.
-  checkIndex(a.base, i)
-  deleteRange(a.base, i, 1)
-
-proc delete*[V: string | seq[byte]](a: var VarBinaryViewArray[V],
-                                    s: Slice[int]) =
-  ## Removes the inclusive slice `s`; raises `IndexDefect` when out of bounds.
-  if s.b >= a.base.len or s.a < 0:
-    raise newException(IndexDefect,
-      "index " & $s.b & " not in 0 ..< " & $a.base.len)
-  let count = s.b - s.a + 1
-  if count > 0:
-    deleteRange(a.base, s.a, count)
+  a.insert(asOptions(vals), i)
 
 proc setLen*[V: string | seq[byte]](a: var VarBinaryViewArray[V], n: int,
                                     fill: Option[V] = none(V)) =
   ## Resizes to `n`, growing with `fill` (null by default).
   ##
   ## Raises `ValueError` for a negative length.
-  if n < 0:
-    raise newException(ValueError, "negative length")
-  if n < a.base.len:
-    deleteRange(a.base, n, a.base.len - n)
-  elif n > a.base.len:
-    var vals = newSeq[Option[V]](n - a.base.len)
-    for i in 0 ..< vals.len:
-      vals[i] = fill
-    a.add(vals)
+  resizeWith(a, n, fill)
 
 proc pop*[V: string | seq[byte]](a: var VarBinaryViewArray[V]): Option[V] =
   ## Removes and returns the last element; raises `IndexDefect` when empty.

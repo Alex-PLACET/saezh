@@ -57,7 +57,6 @@ suite "C stream interface":
   ltest "reader destruction releases the stream":
     var schema = newPrimitiveArray[int32]([1'i32]).toArray
     var stream = exportArrowStream(schema, @[])
-    var releaseCalls = 0
     # Copy the release pointer to observe it after the reader is consumed.
     let originalRelease = stream.release
     block:
@@ -84,7 +83,7 @@ suite "C stream interface":
       discard reader.next()
       check false
     except IOError as e:
-      check e.msg == "error code 5"
+      check e.msg == "error code " & $EIO_TEST
 
 suite "C stream callback guards":
   ltest "nil arguments return EINVAL/nil":
@@ -94,15 +93,15 @@ suite "C stream callback guards":
     check s.getSchema == nil
     # A live stream with nil out-params.
     var live = exportArrowStream(newPrimitiveArray[int32]([1'i32]).toArray, @[])
-    check live.getSchema(addr live, nil) == 22
-    check live.getNext(addr live, nil) == 22
+    check live.getSchema(addr live, nil) == EINVAL_TEST
+    check live.getNext(addr live, nil) == EINVAL_TEST
     # Nil stream pointers must not crash (call the raw callbacks).
     let getSchemaRaw = live.getSchema
     let getNextRaw = live.getNext
     let getLastErrorRaw = live.getLastError
     let releaseRaw = live.release
-    check getSchemaRaw(nil, addr schema) == 22
-    check getNextRaw(nil, addr arr) == 22
+    check getSchemaRaw(nil, addr schema) == EINVAL_TEST
+    check getNextRaw(nil, addr arr) == EINVAL_TEST
     check getLastErrorRaw(nil) == nil
     releaseRaw(nil)
     var copy = live
@@ -121,8 +120,8 @@ suite "C stream callback guards":
     stripped.privateData = nil
     var schema: ArrowSchema
     var arr: ArrowArray
-    check stripped.getSchema(addr stripped, addr schema) == 22
-    check stripped.getNext(addr stripped, addr arr) == 22
+    check stripped.getSchema(addr stripped, addr schema) == EINVAL_TEST
+    check stripped.getNext(addr stripped, addr arr) == EINVAL_TEST
     check stripped.getLastError(addr stripped) == nil
     stripped.release(addr stripped)
     live.release(addr live)

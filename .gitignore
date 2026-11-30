@@ -6,6 +6,9 @@ build/
 tests/test_*
 !tests/test_*.nim
 
+# Python bytecode from the coverage tools.
+__pycache__/
+
 # Editor and OS noise.
 *~
 *.swp

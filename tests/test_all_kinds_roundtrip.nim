@@ -4,19 +4,13 @@ import std/[unittest, options]
 import saezh
 import ./helpers
 
-proc rt(a: Array): Array =
-  var ex = exportArrow(a)
-  result = importArrow(ex.array, ex.schema)
-
 proc checkRT(a: Array, label: string) =
-  let back = rt(a)
+  let back = roundTrip(a)
   if not (back == a):
     checkpoint(label & ": " & $a & " -> " & $back)
   check back == a
   check back.len == a.len
   check back.nullCount == a.nullCount
-
-proc arr[T](vals: openArray[T]): Array = newPrimitiveArray[T](@vals).toArray
 
 suite "Every kind round-trips through C data":
   ltest "null, bool and all fixed-width primitives":
@@ -109,6 +103,6 @@ suite "Every kind round-trips through C data":
                parseFormat("d:38,2"), dataType(dtDateDays),
                dataType(dtTimestampNanoseconds)]:
       let empty = newEmptyArray(dt)
-      let back = rt(empty)
+      let back = roundTrip(empty)
       check sameType(back, empty)
       check back.len == 0

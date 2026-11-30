@@ -47,80 +47,72 @@ using namespace sparrow;
 namespace
 {
 
-int kSizes[] = {100, 1000, 10000, 100000};
-constexpr int kDensities[] = {0, 10, 50, 90};
-
 // Validity as a bool range, accepted by every sparrow array constructor.
 std::vector<bool> validity_for(int n, int density)
 {
     std::vector<bool> valid(static_cast<std::size_t>(n), true);
     for (int i = 0; i < n; ++i)
     {
-        valid[static_cast<std::size_t>(i)] = !cb::is_null_at(i, n, density);
+        valid[static_cast<std::size_t>(i)] = !cb::is_null_at(i, density);
     }
     return valid;
+}
+
+// Fills `n` slots from `gen(i)` and wraps them in `ArrayT` with the validity of
+// `density`. One template replaces the per-element-type makers.
+template <class T, class ArrayT, class Gen>
+ArrayT make_filled(int n, int density, Gen&& gen)
+{
+    std::vector<T> vals(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i)
+    {
+        vals[static_cast<std::size_t>(i)] = gen(i);
+    }
+    return ArrayT(vals, validity_for(n, density));
 }
 
 // ---------------------------------------------------------------- builders --
 
 primitive_array<std::int32_t> make_int32(int n, int density)
 {
-    std::vector<std::int32_t> vals(static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i)
-    {
-        vals[static_cast<std::size_t>(i)] = static_cast<std::int32_t>(cb::int_value(i));
-    }
-    return primitive_array<std::int32_t>(vals, validity_for(n, density));
+    return make_filled<std::int32_t, primitive_array<std::int32_t>>(
+        n, density, [](int i) { return static_cast<std::int32_t>(cb::int_value(i)); }
+    );
 }
 
 primitive_array<std::int64_t> make_int64(int n, int density)
 {
-    std::vector<std::int64_t> vals(static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i)
-    {
-        vals[static_cast<std::size_t>(i)] = cb::int_value(i);
-    }
-    return primitive_array<std::int64_t>(vals, validity_for(n, density));
+    return make_filled<std::int64_t, primitive_array<std::int64_t>>(
+        n, density, [](int i) { return cb::int_value(i); }
+    );
 }
 
 primitive_array<double> make_float64(int n, int density)
 {
-    std::vector<double> vals(static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i)
-    {
-        vals[static_cast<std::size_t>(i)] = static_cast<double>(cb::int_value(i));
-    }
-    return primitive_array<double>(vals, validity_for(n, density));
+    return make_filled<double, primitive_array<double>>(
+        n, density, [](int i) { return static_cast<double>(cb::int_value(i)); }
+    );
 }
 
 primitive_array<bool> make_bool(int n, int density)
 {
-    std::vector<bool> vals(static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i)
-    {
-        vals[static_cast<std::size_t>(i)] = cb::bool_value(i);
-    }
-    return primitive_array<bool>(vals, validity_for(n, density));
+    return make_filled<bool, primitive_array<bool>>(
+        n, density, [](int i) { return cb::bool_value(i); }
+    );
 }
 
 string_array make_string(int n, int density)
 {
-    std::vector<std::string> vals(static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i)
-    {
-        vals[static_cast<std::size_t>(i)] = cb::string_value(i);
-    }
-    return string_array(vals, validity_for(n, density));
+    return make_filled<std::string, string_array>(
+        n, density, [](int i) { return cb::string_value(i); }
+    );
 }
 
 binary_array make_binary(int n, int density)
 {
-    std::vector<std::string> vals(static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i)
-    {
-        vals[static_cast<std::size_t>(i)] = cb::string_value(i);
-    }
-    return binary_array(vals, validity_for(n, density));
+    return make_filled<std::string, binary_array>(
+        n, density, [](int i) { return cb::string_value(i); }
+    );
 }
 
 
@@ -139,9 +131,11 @@ decimal_64_array make_decimal(int n, int density)
     std::vector<std::int64_t> vals(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i)
     {
-        vals[static_cast<std::size_t>(i)] = static_cast<std::int64_t>(cb::int_value(i)) * 100;
+        vals[static_cast<std::size_t>(i)] =
+            static_cast<std::int64_t>(cb::int_value(i)) * cb::kUnscaledFactor;
     }
-    return decimal_64_array(vals, validity_for(n, density), 18, 2);
+    return decimal_64_array(vals, validity_for(n, density), cb::kDecimal64Precision,
+                            cb::kDecimalScale);
 }
 
 list_array make_list(int n, int density)
@@ -151,7 +145,8 @@ list_array make_list(int n, int density)
     std::vector<std::int32_t> offsets(static_cast<std::size_t>(n) + 1);
     for (int i = 0; i <= n; ++i)
     {
-        offsets[static_cast<std::size_t>(i)] = static_cast<std::int32_t>(2 * i);
+        offsets[static_cast<std::size_t>(i)] =
+            static_cast<std::int32_t>(cb::kListChildCount * i);
     }
     return list_array(array(std::move(flat)), offsets, validity_for(n, density));
 }
@@ -191,7 +186,7 @@ dictionary_encoded_array<std::int32_t> make_dictionary(int n, int density)
 {
     // Dictionary of 64 int32 values; every slot points at (i mod 64).
     std::vector<std::int32_t> dict(64);
-    for (int k = 0; k < 64; ++k)
+    for (int k = 0; k < cb::kDictionaryLen; ++k)
     {
         dict[static_cast<std::size_t>(k)] = static_cast<std::int32_t>(k);
     }
@@ -218,7 +213,7 @@ run_end_encoded_array make_run_end(int n, int density)
     {
         run_ends[static_cast<std::size_t>(i)] = static_cast<std::int32_t>(i + 1);
         values[static_cast<std::size_t>(i)] = static_cast<std::int32_t>(cb::int_value(i));
-        valid[static_cast<std::size_t>(i)] = !cb::is_null_at(i, n, density);
+        valid[static_cast<std::size_t>(i)] = !cb::is_null_at(i, density);
     }
     auto ends = primitive_array<std::int32_t>(run_ends, false);
     auto vals = primitive_array<std::int32_t>(values, valid);
@@ -234,7 +229,8 @@ sparse_union_array make_sparse_union(int n, int density)
     {
         a[static_cast<std::size_t>(i)] = static_cast<std::int32_t>(cb::int_value(i));
         b[static_cast<std::size_t>(i)] = static_cast<std::int32_t>(cb::int_value(i) + 1);
-        type_ids[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(i % 2);
+        type_ids[static_cast<std::size_t>(i)] =
+            static_cast<std::uint8_t>(i % cb::kUnionChildCount);
     }
     std::vector<array> children;
     children.push_back(array(primitive_array<std::int32_t>(a, false)));
@@ -245,62 +241,34 @@ sparse_union_array make_sparse_union(int n, int density)
 // Nested layouts: the public API returns a reference/value proxy, never a raw
 // scalar, so mode 1 has no distinct raw path here -- all three modes call
 // operator[] and differ only in what they consume from the nullable.
+// Nested layouts: the public API returns a reference/value proxy, never a raw
+// scalar, so mode 1 has no distinct raw path here -- all three modes call
+// operator[] and differ only in what they consume from the nullable.
 template <class ArrayType>
 void bench_proxy(const char* layout, int n, int density, ArrayType a)
 {
     const ArrayType* p = &a;
-    cb::run_case(
-        layout, "raw", "sparrow", n, density,
-        [p, n]()
+    const auto proxyAcc = [p, n]() {
+        std::int64_t acc = 0;
+        for (int i = 0; i < n; ++i)
         {
-            std::int64_t acc = 0;
-            for (int i = 0; i < n; ++i)
-            {
-                const auto v = p->operator[](static_cast<std::size_t>(i));
-                acc ^= (v.has_value() ? 1 : 0);
-            }
-            cb::keep(acc);
+            const auto v = p->operator[](static_cast<std::size_t>(i));
+            acc ^= (v.has_value() ? 1 : 0);
         }
-    );
-    cb::run_case(
-        layout, "checked", "sparrow", n, density,
-        [p, n]()
-        {
-            std::int64_t acc = 0;
-            for (int i = 0; i < n; ++i)
-            {
-                const auto v = p->operator[](static_cast<std::size_t>(i));
-                acc ^= (v.has_value() ? 1 : 0);
-            }
-            cb::keep(acc);
-        }
-    );
-    cb::run_case(
-        layout, "optional", "sparrow", n, density,
-        [p, n]()
-        {
-            std::int64_t acc = 0;
-            for (int i = 0; i < n; ++i)
-            {
-                const auto v = p->operator[](static_cast<std::size_t>(i));
-                acc ^= (v.has_value() ? 1 : 0);
-            }
-            cb::keep(acc);
-        }
-    );
+        cb::keep(acc);
+    };
+    cb::run_modes(layout, "sparrow", n, density, proxyAcc, proxyAcc, proxyAcc);
 }
-
 
 fixed_width_binary_array make_fixed_binary(int n, int density)
 {
-    constexpr int kByteWidth = 8;
-    std::vector<std::array<byte_t, kByteWidth>> vals(static_cast<std::size_t>(n));
+    std::vector<std::array<byte_t, cb::kFixedBinaryWidth>> vals(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i)
     {
-        for (int j = 0; j < kByteWidth; ++j)
+        for (int j = 0; j < cb::kFixedBinaryWidth; ++j)
         {
             vals[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] =
-                static_cast<byte_t>((i + j) % 256);
+                static_cast<byte_t>((i + j) % cb::kByteModulus);
         }
     }
     return fixed_width_binary_array(vals, validity_for(n, density));
@@ -308,12 +276,9 @@ fixed_width_binary_array make_fixed_binary(int n, int density)
 
 big_string_array make_large_string(int n, int density)
 {
-    std::vector<std::string> vals(static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i)
-    {
-        vals[static_cast<std::size_t>(i)] = cb::string_value(i);
-    }
-    return big_string_array(vals, validity_for(n, density));
+    return make_filled<std::string, big_string_array>(
+        n, density, [](int i) { return cb::string_value(i); }
+    );
 }
 
 decimal_32_array make_decimal32(int n, int density)
@@ -321,9 +286,11 @@ decimal_32_array make_decimal32(int n, int density)
     std::vector<std::int32_t> vals(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i)
     {
-        vals[static_cast<std::size_t>(i)] = static_cast<std::int32_t>(cb::int_value(i)) * 100;
+        vals[static_cast<std::size_t>(i)] =
+            static_cast<std::int32_t>(cb::int_value(i)) * cb::kUnscaledFactor;
     }
-    return decimal_32_array(vals, validity_for(n, density), 9, 2);
+    return decimal_32_array(vals, validity_for(n, density), cb::kDecimal32Precision,
+                            cb::kDecimalScale);
 }
 
 decimal_128_array make_decimal128(int n, int density)
@@ -331,9 +298,11 @@ decimal_128_array make_decimal128(int n, int density)
     std::vector<std::int64_t> vals(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i)
     {
-        vals[static_cast<std::size_t>(i)] = static_cast<std::int64_t>(cb::int_value(i)) * 100;
+        vals[static_cast<std::size_t>(i)] =
+            static_cast<std::int64_t>(cb::int_value(i)) * cb::kUnscaledFactor;
     }
-    return decimal_128_array(vals, validity_for(n, density), 18, 2);
+    return decimal_128_array(vals, validity_for(n, density), cb::kDecimal64Precision,
+                             cb::kDecimalScale);
 }
 
 dense_union_array make_dense_union(int n, int density)
@@ -344,7 +313,7 @@ dense_union_array make_dense_union(int n, int density)
     std::vector<std::int32_t> offsets(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i)
     {
-        const bool use_a = (i % 2) == 0;
+        const bool use_a = (i % cb::kUnionChildCount) == 0;
         type_ids[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(use_a ? 0 : 1);
         offsets[static_cast<std::size_t>(i)] = static_cast<std::int32_t>(use_a ? a.size() : b.size());
         if (use_a)
@@ -392,44 +361,33 @@ template <class T, class ArrayType>
 void bench_primitive(const char* layout, int n, int density, const ArrayType& a)
 {
     const ArrayType* p = &a;
-    cb::run_case(
-        layout, "raw", "sparrow", n, density,
-        [p, n]()
+    const auto rawAcc = [p, n]() {
+        std::int64_t acc = 0;
+        for (int i = 0; i < n; ++i)
         {
-            std::int64_t acc = 0;
-            for (int i = 0; i < n; ++i)
-            {
-                acc ^= (scalar_of((*p)[static_cast<std::size_t>(i)].get()));
-            }
-            cb::keep(acc);
+            acc ^= (scalar_of((*p)[static_cast<std::size_t>(i)].get()));
         }
-    );
-    cb::run_case(
-        layout, "checked", "sparrow", n, density,
-        [p, n]()
+        cb::keep(acc);
+    };
+    const auto checkedAcc = [p, n]() {
+        std::int64_t acc = 0;
+        for (int i = 0; i < n; ++i)
         {
-            std::int64_t acc = 0;
-            for (int i = 0; i < n; ++i)
-            {
-                const auto v = (*p)[static_cast<std::size_t>(i)];
-                acc ^= (v.has_value() ? scalar_of(v.get()) : 0);
-            }
-            cb::keep(acc);
+            const auto v = (*p)[static_cast<std::size_t>(i)];
+            acc ^= (v.has_value() ? scalar_of(v.get()) : 0);
         }
-    );
-    cb::run_case(
-        layout, "optional", "sparrow", n, density,
-        [p, n]()
+        cb::keep(acc);
+    };
+    const auto optionalAcc = [p, n]() {
+        std::int64_t acc = 0;
+        for (int i = 0; i < n; ++i)
         {
-            std::int64_t acc = 0;
-            for (int i = 0; i < n; ++i)
-            {
-                const auto v = (*p)[static_cast<std::size_t>(i)];
-                acc ^= (v.has_value() ? 1 : 0);
-            }
-            cb::keep(acc);
+            const auto v = (*p)[static_cast<std::size_t>(i)];
+            acc ^= (v.has_value() ? 1 : 0);
         }
-    );
+        cb::keep(acc);
+    };
+    cb::run_modes(layout, "sparrow", n, density, rawAcc, checkedAcc, optionalAcc);
 }
 
 // Variable-size binary: operator[] yields a string_view-backed nullable.
@@ -437,89 +395,67 @@ template <class ArrayType>
 void bench_varbinary(const char* layout, int n, int density, const ArrayType& a)
 {
     const ArrayType* p = &a;
-    cb::run_case(
-        layout, "raw", "sparrow", n, density,
-        [p, n]()
+    const auto rawAcc = [p, n]() {
+        std::int64_t acc = 0;
+        for (int i = 0; i < n; ++i)
         {
-            std::int64_t acc = 0;
-            for (int i = 0; i < n; ++i)
-            {
-                acc ^= (static_cast<std::int64_t>(p->operator[](static_cast<std::size_t>(i)).get().size()));
-            }
-            cb::keep(acc);
+            acc ^= (static_cast<std::int64_t>(
+                p->operator[](static_cast<std::size_t>(i)).get().size()));
         }
-    );
-    cb::run_case(
-        layout, "checked", "sparrow", n, density,
-        [p, n]()
+        cb::keep(acc);
+    };
+    const auto checkedAcc = [p, n]() {
+        std::int64_t acc = 0;
+        for (int i = 0; i < n; ++i)
         {
-            std::int64_t acc = 0;
-            for (int i = 0; i < n; ++i)
-            {
-                const auto v = p->operator[](static_cast<std::size_t>(i));
-                acc ^= (v.has_value() ? static_cast<std::int64_t>(v.get().size()) : 0);
-            }
-            cb::keep(acc);
+            const auto v = p->operator[](static_cast<std::size_t>(i));
+            acc ^= (v.has_value() ? static_cast<std::int64_t>(v.get().size()) : 0);
         }
-    );
-    cb::run_case(
-        layout, "optional", "sparrow", n, density,
-        [p, n]()
+        cb::keep(acc);
+    };
+    const auto optionalAcc = [p, n]() {
+        std::int64_t acc = 0;
+        for (int i = 0; i < n; ++i)
         {
-            std::int64_t acc = 0;
-            for (int i = 0; i < n; ++i)
-            {
-                const auto v = p->operator[](static_cast<std::size_t>(i));
-                acc ^= (v.has_value() ? 1 : 0);
-            }
-            cb::keep(acc);
+            const auto v = p->operator[](static_cast<std::size_t>(i));
+            acc ^= (v.has_value() ? 1 : 0);
         }
-    );
+        cb::keep(acc);
+    };
+    cb::run_modes(layout, "sparrow", n, density, rawAcc, checkedAcc, optionalAcc);
 }
 
 }  // namespace
 
 int main(int argc, char** argv)
 {
-    for (int i = 1; i < argc; ++i)
+    const cb::Options opts = cb::parse_options(argc, argv);
+    if (opts.verify)
     {
-
-        if (std::strcmp(argv[i], "--quick") == 0)
+        // A quarter of the shared spec at half density: exactly half must be
+        // null. One line per element, diffable against the other two drivers.
+        const auto a = make_int32(cb::kVerifyCount, cb::kVerifyDensity);
+        int nulls = 0;
+        for (int i = 0; i < cb::kVerifyCount; ++i)
         {
-            kSizes[0] = 10;
-            kSizes[1] = 100;
-            kSizes[2] = 1000;
-            kSizes[3] = -1;
-            continue;
-        }
-        if (std::strcmp(argv[i], "--verify") == 0)
-        {
-            constexpr int kN = 16;
-            constexpr int kDensity = 50;
-            const auto a = make_int32(kN, kDensity);
-            int nulls = 0;
-            for (int i = 0; i < kN; ++i)
+            const auto v = a[static_cast<std::size_t>(i)];
+            if (!v.has_value())
             {
-                const auto v = a[static_cast<std::size_t>(i)];
-                if (!v.has_value())
-                {
-                    ++nulls;
-                    std::printf("null\n");
-                }
-                else
-                {
-                    std::printf("%d\n", v.get());
-                }
+                ++nulls;
+                std::printf("null\n");
             }
-            std::fprintf(stderr, "nulls=%d\n", nulls);
-            return nulls == 8 ? 0 : 1;
+            else
+            {
+                std::printf("%d\n", v.get());
+            }
         }
+        std::fprintf(stderr, "nulls=%d\n", nulls);
+        return nulls == cb::kVerifyCount * cb::kVerifyDensity / cb::kDensityModulus ? 0 : 1;
     }
 
-    for (int n : kSizes)
+    for (int n : cb::run_sizes(opts))
     {
-        if (n < 0) continue;
-        for (int d : kDensities)
+        for (int d : cb::kDensities)
         {
             bench_primitive<std::int32_t>("Int32Array", n, d, make_int32(n, d));
             bench_primitive<std::int64_t>("Int64Array", n, d, make_int64(n, d));

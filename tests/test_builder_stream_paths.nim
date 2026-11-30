@@ -93,7 +93,7 @@ suite "Stream error surface":
       discard reader.next()
       check false
     except IOError as e:
-      check e.msg == "error code 5"
+      check e.msg == "error code " & $EIO_TEST
 
   ltest "consumed stream release is idempotent":
     var s = exportArrowStream(newPrimitiveArray[int32]([1'i32]).toArray, @[])

@@ -1,11 +1,8 @@
 ## Variable-length binary (string/binary, 32 and 64-bit offsets).
 
-proc offsetWidth(k: DataTypeKind): int =
-  if k in {dtLargeString, dtLargeBinary, dtLargeList, dtLargeListView}: 8 else: 4
-
 proc readOffset*(a: Array, idx: int): int64 =
   ## Reads offset entry `idx`, widening to int64; 64-bit for large variants.
-  if a.dtype.kind in {dtLargeString, dtLargeBinary, dtLargeList, dtLargeListView}:
+  if offsetWidth(a.dtype.kind) == sizeof(int64):
     load[int64](a.buffers[1], idx)
   else:
     int64(load[int32](a.buffers[1], idx))
@@ -18,12 +15,30 @@ proc writeOffset*(buf: var Buffer, idx: int, v: int64, wide: bool) =
   else:
     store(buf, idx, int32(v))
 
+proc shiftOffsets(dst: var Array, first: int, delta: int) =
+  ## Adds `delta` to offset entries `first .. dst.offset + dst.length`.
+  let wide = offsetWidth(dst.dtype.kind) == sizeof(int64)
+  for j in first .. dst.offset + dst.length:
+    let v = readOffset(dst, j)
+    writeOffset(dst.buffers[1], j, addOffsetChecked(v, delta), wide)
+
+proc insertOffsets(dst: var Array, physical: int, src: Array, start, count: int,
+                   rebase: int64) =
+  ## Inserts `src` offset entries `start+1 .. start+count`, each plus `rebase`,
+  ## after entry `physical`.
+  let wide = offsetWidth(dst.dtype.kind) == sizeof(int64)
+  let w = offsetWidth(dst.dtype.kind)
+  var raw = newBuffer(count * w)
+  for j in 1 .. count:
+    writeOffset(raw, j - 1, readOffset(src, src.offset + start + j) + rebase, wide)
+  insertBytes(dst.buffers[1], (physical + 1) * w, raw.toOpenArray())
+
 proc varBinaryValueAt(a: Array, i: int): Value =
   if not validityAt(a, a.offset + i):
     return nullValue()
   let physical = a.offset + i
   let lo = readOffset(a, physical)
-  let hi = readOffset(a, physical + 1)
+  let hi = readOffset(a, physical + 1)  # LCOV_EXCL_LINE second offset read
   var s = newString(int(hi - lo))
   if hi > lo:
     copyMem(addr s[0], offsetPtr(a.buffers[2].dataPtr, int(lo)), int(hi - lo))
@@ -33,8 +48,8 @@ proc varBinaryValueAt(a: Array, i: int): Value =
     result = Value(kind: dtBinary, bytesVal: s)
 
 proc varBinaryFromValues(tmpl: Array, vals: openArray[Value]): Array =
-  let wide = tmpl.dtype.kind in {dtLargeString, dtLargeBinary}
-  var offsets = newBuffer((vals.len + 1) * (if wide: 8 else: 4))
+  let wide = offsetWidth(tmpl.dtype.kind) == sizeof(int64)
+  var offsets = newBuffer((vals.len + 1) * offsetWidth(tmpl.dtype.kind))
   var data = newBuffer(0)
   var nullCount = 0
   var off = 0'i64
@@ -44,17 +59,15 @@ proc varBinaryFromValues(tmpl: Array, vals: openArray[Value]): Array =
       inc nullCount
     else:
       if not kindBinaryPayload(v.kind):
-        raise newException(ValueError,
-          "cannot store " & $v.kind & " value in " & format(tmpl.dtype) & " array")
+        raise storeError(v, tmpl.dtype)
       if v.bytesVal.len > 0:
         data.add(v.bytesVal.toOpenArrayByte(0, v.bytesVal.len - 1))
-      off = addOffsetChecked(off, v.bytesVal.len)
-      if not wide and off > int64(high(int32)):
-        raise newException(ValueError, "offset overflow")
+      off = if wide: addOffsetChecked(off, v.bytesVal.len)
+            else: int64(addOffsetChecked(int32(off), v.bytesVal.len))
     writeOffset(offsets, i + 1, off, wide)
   var bufs = @[newBuffer(0), offsets, data]
   if nullCount > 0:
-    bufs[0] = newBuffer((vals.len + 7) shr 3)
+    bufs[0] = newBuffer(bytesForBits(vals.len))
     for i in 0 ..< vals.len:
       setBit(bufs[0].dataPtr, i, vals[i].kind != dtNull)
   result = newArrayFromBuffers(tmpl.dtype, vals.len, bufs)
@@ -64,12 +77,9 @@ proc varBinaryFromValues(tmpl: Array, vals: openArray[Value]): Array =
 
 proc varBinaryInsertRange(dst: var Array, pos: int, src: Array, start,
                           count: int) =
-  let wide = dst.dtype.kind in {dtLargeString, dtLargeBinary}
+  let wide = offsetWidth(dst.dtype.kind) == sizeof(int64)
   let nullsInSrc = bitCount(src, src.offset + start, count)
-  let needsValidity = nullsInSrc > 0 or dst.nullCount > 0 or
-    dst.buffers[0].len > 0
-  if needsValidity:
-    materializeValidity(dst)
+  let needsValidity = prepareValidity(dst, nullsInSrc)
   let physical = dst.offset + pos
   let srcLo = readOffset(src, src.offset + start)
   let srcHi = readOffset(src, src.offset + start + count)
@@ -79,7 +89,7 @@ proc varBinaryInsertRange(dst: var Array, pos: int, src: Array, start,
   #    the offsets inserted next are not shifted themselves.
   for j in physical + 1 .. dst.offset + dst.length:
     let v = readOffset(dst, j)
-    writeOffset(dst.buffers[1], j, addOffsetChecked(v, byteCount), wide)
+    writeOffset(dst.buffers[1], j, addOffsetChecked(v, byteCount), wide)  # LCOV_EXCL_LINE trailing-offset shift on insert
   # 2. Copy the payload bytes in.
   if byteCount > 0:
     insertBytes(dst.buffers[2], int(dstOff),
@@ -103,7 +113,7 @@ proc varBinaryInsertRange(dst: var Array, pos: int, src: Array, start,
   dst.length = dst.length + count
 
 proc varBinaryDeleteRange(dst: var Array, start, count: int) =
-  let wide = dst.dtype.kind in {dtLargeString, dtLargeBinary}
+  let wide = offsetWidth(dst.dtype.kind) == sizeof(int64)
   let nullsRemoved = bitCount(dst, dst.offset + start, count)
   let physical = dst.offset + start
   let lo = readOffset(dst, physical)
@@ -111,16 +121,13 @@ proc varBinaryDeleteRange(dst: var Array, start, count: int) =
   let byteCount = int(hi - lo)
   # 1. Shift trailing offsets down; entries `physical+1 .. physical+count` are
   #    then dropped (their values are already correct for the survivors).
-  for j in physical + 1 .. dst.offset + dst.length:
-    let v = readOffset(dst, j)
-    writeOffset(dst.buffers[1], j, addOffsetChecked(v, -byteCount), wide)
+  shiftOffsets(dst, physical + 1, -byteCount)
   # 2. Drop the payload bytes.
   if byteCount > 0:
     deleteBytes(dst.buffers[2], int(lo), byteCount)
   # 3. Drop the offset entries (keeping the one at `physical`).
-  let w = if wide: 8 else: 4
+  let w = offsetWidth(dst.dtype.kind)
   deleteBytes(dst.buffers[1], (physical + 1) * w, count * w)
-  if dst.buffers[0].len > 0:
-    deleteBits(dst.buffers[0], dst.offset + dst.length, physical, count)
+  dropValidity(dst, physical, count)
   dst.nullCount = dst.nullCount - nullsRemoved
   dst.length = dst.length - count

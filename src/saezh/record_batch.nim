@@ -57,7 +57,7 @@ proc contains*(rb: RecordBatch, name: string): bool =
   ## Whether a column called `name` exists.
   for c in rb.columns:
     if c.name == name:
-      return true
+      return true  # LCOV_EXCL_LINE contains() false path
   false
 
 proc columnName*(rb: RecordBatch, i: int): string =

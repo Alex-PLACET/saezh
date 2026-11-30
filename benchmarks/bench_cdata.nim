@@ -6,7 +6,7 @@ import bench_common
 proc arrayFor(n: int): Array =
   var vals = newSeq[int32](n)
   for i in 0 ..< n:
-    vals[i] = int32(i and 0x3f)
+    vals[i] = int32(i and valueMask)
   newPrimitiveArray[int32](vals, nullable = false).toArray
 
 proc stringArrayFor(n: int): Array =
@@ -20,7 +20,7 @@ proc nestedArrayFor(n: int): Array =
   var vals = newSeq[int32](n)
   for i in 0 ..< n:
     keys[i] = "k" & $i
-    vals[i] = int32(i and 0x3f)
+    vals[i] = int32(i and valueMask)
   var offsets = newSeq[int](n + 1)
   for i in 0 ..< n:
     offsets[i + 1] = i + 1
@@ -94,7 +94,6 @@ proc main() =
           var ex = exportArrowView(src)
           let view = importArrowView(addr ex.array, addr ex.schema)
           keep view.len)
-  keep sinkValue()
   finish()
 
 when isMainModule:

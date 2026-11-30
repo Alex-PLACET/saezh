@@ -16,7 +16,7 @@ proc main() =
   let intVals = (block:
     var v = newSeq[int32](full)
     for i in 0 ..< full:
-      v[i] = int32(i and 0x3f)
+      v[i] = int32(i and valueMask)
     v)
   var offsets: seq[int] = @[0]
   for i in 0 ..< sizeList[^1]:
@@ -133,7 +133,6 @@ proc main() =
         proc(a: UnionArray) =
           for i in 0 ..< a.len:
             keep ($a[i]).len)
-  keep sinkValue()
   finish()
 
 when isMainModule:

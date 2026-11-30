@@ -5,16 +5,6 @@ import saezh
 import saezh/ops
 import ./helpers
 
-proc arr[T](vals: openArray[T]): Array = newPrimitiveArray[T](@vals).toArray
-
-proc releaseIfNeeded(a: var ArrowArray) =
-  if a.release != nil:
-    a.release(addr a)
-
-proc releaseIfNeeded(s: var ArrowSchema) =
-  if s.release != nil:
-    s.release(addr s)
-
 suite "Accessor and iterator paths":
   ltest "struct field add/set/pop and iteration":
     var f1 = arr([1'i32, 2])

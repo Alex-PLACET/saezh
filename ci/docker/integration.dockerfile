@@ -28,10 +28,6 @@ ENV ARROW_USE_CCACHE=OFF \
     ARCHERY_INTEGRATION_WITH_NANOARROW="0" \
     ARCHERY_INTEGRATION_WITH_RUST="0"
 
-ENV ARROW_USE_CCACHE=OFF
-ENV ARROW_CPP_EXE_PATH=/build/cpp/debug
-ENV BUILD_DOCS_CPP=OFF
-
 RUN apt update
 
 RUN apt install build-essential git gcc -y
@@ -50,8 +46,9 @@ RUN conda run --no-capture-output \
 
 # Nim toolchain for building the saezh shared library inside the image, so the
 # resulting .so matches the container's glibc.
-RUN curl -sSfL https://nim-lang.org/download/nim-2.4.2-linux_x64.tar.xz \
-    | tar -xJ -C /opt && ln -sf /opt/nim-2.4.2/bin/* /usr/local/bin/
+ARG NIM_VERSION=2.4.2
+RUN curl -sSfL "https://nim-lang.org/download/nim-${NIM_VERSION}-linux_x64.tar.xz" \
+    | tar -xJ -C /opt && ln -sf "/opt/nim-${NIM_VERSION}/bin/"* /usr/local/bin/
 
 # The Alex-PLACET archery fork calls a cffi symbol the external-library tester
 # never declares; map it to the saezh entry point (no-op once fixed upstream).

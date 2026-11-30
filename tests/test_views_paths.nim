@@ -66,12 +66,8 @@ suite "View paths":
     arr.buffers[1].ensureOwned()
     let bad = 42'i32
     copyMem(offsetPtr(arr.buffers[1].dataPtr, 8), unsafeAddr bad, 4)
-    var raised = false
-    try:
+    expect ValueError:
       discard valueAt(arr, 0)
-    except ValueError:
-      raised = true
-    check raised
 
   ltest "a corrupted view offset is reported":
     var a = newStringViewArray(@["a long value over twelve bytes "])
@@ -79,12 +75,8 @@ suite "View paths":
     arr.buffers[1].ensureOwned()
     let big = 9_000_000'i32
     copyMem(offsetPtr(arr.buffers[1].dataPtr, 12), unsafeAddr big, 4)
-    var raised = false
-    try:
+    expect ValueError:
       discard valueAt(arr, 0)
-    except ValueError:
-      raised = true
-    check raised
 
   ltest "null view slots read as null":
     var a = newStringViewArray(@[none(string)])

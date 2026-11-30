@@ -63,8 +63,6 @@ proc bounds*(a: MapArray, i: int): Slice[int] =
   lo ..< hi
 
 proc `[]`*(a: MapArray, i: int): Value = mapValueAt(a.base, i)
-proc `[]`*(a: MapArray, i: BackwardsIndex): Value = a[a.base.len - int(i)]
-
 iterator items*(a: MapArray): Value =
   ## Yields each element as a map `Value`.
   for i in 0 ..< a.base.len:
@@ -74,63 +72,3 @@ iterator pairs*(a: MapArray): (int, Value) =
   ## Yields `(index, map Value)` pairs.
   for i in 0 ..< a.base.len:
     yield (i, mapValueAt(a.base, i))
-
-proc `[]=`*(a: var MapArray, i: int, v: Value) =
-  if i == a.base.len:
-    let tmp = fromValues(a.base, [v])
-    insertRange(a.base, a.base.len, tmp, 0, 1)
-    return
-  checkIndex(a.base, i)
-  let tmp = fromValues(a.base, [v])
-  deleteRange(a.base, i, 1)
-  insertRange(a.base, i, tmp, 0, 1)
-
-proc add*(a: var MapArray, v: Value) =
-  ## Appends one map value.
-  a[a.base.len] = v
-
-proc insert*(a: var MapArray, v: Value, i: int) =
-  ## Appends a map `Value` (an append through `[]=`).
-  let tmp = fromValues(a.base, [v])
-  insertRange(a.base, i, tmp, 0, 1)
-
-proc delete*(a: var MapArray, i: int) =
-  ## Removes element `i`; `IndexDefect` when out of range.
-  checkIndex(a.base, i)
-  deleteRange(a.base, i, 1)
-
-proc delete*(a: var MapArray, s: Slice[int]) =
-  ## Removes the inclusive index range `s`.
-  if s.b >= a.base.len or s.a < 0:
-    raise newException(IndexDefect,
-      "index " & $s.b & " not in 0 ..< " & $a.base.len)
-  let count = s.b - s.a + 1
-  if count > 0:
-    deleteRange(a.base, s.a, count)
-
-proc setNull*(a: var MapArray, i: int) =
-  ## Marks element `i` null.
-  a[i] = nullValue()
-
-proc setLen*(a: var MapArray, n: int, fill = nullValue()) =
-  ## Marks element `i` null.
-  if n < 0:
-    raise newException(ValueError, "negative length")
-  if n < a.base.len:
-    deleteRange(a.base, n, a.base.len - n)
-  elif n > a.base.len:
-    var vals = newSeq[Value](n - a.base.len)
-    for i in 0 ..< vals.len:
-      vals[i] = fill
-    let tmp = fromValues(a.base, vals)
-    insertRange(a.base, a.base.len, tmp, 0, vals.len)
-
-proc pop*(a: var MapArray): Value =
-  ## Removes and returns the last element; `IndexDefect` when empty.
-  if a.base.len == 0:
-    raise newException(IndexDefect, "pop from empty array")
-  result = a[a.base.len - 1]
-  deleteRange(a.base, a.base.len - 1, 1)
-
-proc `[]`*(a: MapArray, s: HSlice[int, int]): MapArray =
-  result.base = a.base[s.a .. s.b]

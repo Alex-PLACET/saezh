@@ -57,12 +57,9 @@ proc toFlagBits*(f: set[ArrowFlag]): int64 =
 proc toFlagSet*(bits: int64): set[ArrowFlag] =
   ## Decodes an Arrow schema flags bitmask. Raises `ValueError` for bits outside
   ## the known flag set.
-  if bits < 0 or bits > 7:
+  if bits < 0 or bits >= 1'i64 shl (ord(high(ArrowFlag)) + 1):
     raise newException(ValueError, "invalid ArrowFlag bits " & $bits)
   result = {}
-  if (bits and 1) != 0:
-    result.incl afDictionaryOrdered
-  if (bits and 2) != 0:
-    result.incl afNullable
-  if (bits and 4) != 0:
-    result.incl afMapKeysSorted
+  for flag in ArrowFlag:
+    if (bits and (1'i64 shl ord(flag))) != 0:
+      result.incl flag

@@ -42,12 +42,15 @@
 #include <stdexcept>
 #include <string>
 
+namespace cb = crossbench;
+
 namespace
 {
 
 constexpr int kSlots = 16381;
-constexpr int kDensities[4] = {0, 10, 50, 90};
 constexpr int kOffsets[2] = {0, 5};
+constexpr std::int64_t kPayloadMul = 37;
+constexpr std::int64_t kPayloadMod = 1009;
 
 // XOR of the read int32s; index 0 = offset 0, index 1 = offset 5. Raw paths
 // include the payload of null slots; checked/optional paths xor nothing there.
@@ -59,12 +62,12 @@ constexpr std::uint32_t kCheckedSum[2][4] = {
 
 std::int32_t payload(std::int64_t j)
 {
-    return static_cast<std::int32_t>((j * 37) % 1009);
+    return static_cast<std::int32_t>((j * kPayloadMul) % kPayloadMod);
 }
 
 bool is_null_at(std::int64_t j, int density)
 {
-    return density > 0 && (j * density) % 100 < density;
+    return cb::is_null_at(static_cast<int>(j), density);
 }
 
 // ---------------------------------------------------------------- builders --
@@ -80,7 +83,9 @@ std::shared_ptr<arrow::Int32Array> build_int32(int64_t len, int density)
     std::int64_t nulls = 0;
     if (density > 0)
     {
-        validity = std::move(arrow::AllocateBuffer((len + 7) / 8)).ValueOrDie();
+        validity = std::move(
+                       arrow::AllocateBuffer(arrow::bit_util::BytesForBits(len)))
+                       .ValueOrDie();
         std::memset(validity->mutable_data(), 0, static_cast<std::size_t>(validity->size()));
         auto* bits = validity->mutable_data();
         for (std::int64_t j = 0; j < len; ++j)
@@ -183,22 +188,6 @@ READ_NOINLINE std::uint32_t scan_optional(const arrow::Int32Array& a, std::int64
     return acc;
 }
 
-// Prefix variant: the caller has already narrowed the logical range to `n`
-// (a Slice), so the loop bound and the accessor's bound are the same value —
-// the shape saezh's `prefixTo` produces.
-READ_NOINLINE std::uint32_t scan_raw_view_prefix(const arrow::Int32Array& a, std::int64_t /*n*/)
-{
-    const std::int64_t len = a.length();
-    std::uint32_t acc = 0;
-    for (std::int64_t i = 0; i < len; ++i)
-    {
-        acc ^= static_cast<std::uint32_t>(a.Value(i));
-    }
-    asm volatile("" ::: "memory");
-    crossbench::keep(acc);
-    return acc;
-}
-
 READ_NOINLINE std::uint32_t scan_raw_view_full(const arrow::Int32Array& a, std::int64_t /*n*/)
 {
     // `n` is ignored; the bound is the array length, visible inside the scan.
@@ -242,39 +231,32 @@ struct Scan
 {
     const char* mode;
     std::uint32_t (*fn)(const arrow::Int32Array&, std::int64_t);
+    // Raw modes XOR the payload of null slots too; the checked and optional
+    // modes skip it.
+    bool raw;
 };
 
-// raw-view-indexed deliberately reuses scan_raw_indexed: the read-view mode's
-// Arrow counterpart is the existing unchecked Value scan over an explicit n.
-constexpr Scan kScans[12] = {
-    {"raw-indexed", scan_raw_indexed},
-    {"checked-indexed", scan_checked_indexed},
-    {"optional-indexed", scan_optional_indexed},
-    {"raw-scan", scan_raw},
-    {"optional-scan", scan_optional},
-    {"raw-view-indexed", scan_raw_indexed},
-    {"raw-view-full", scan_raw_view_full},
-    {"raw-view-prefix", scan_raw_view_prefix},
-    {"raw-mutable-scan", scan_raw},
-    {"raw-indexed-bound", scan_raw_indexed_checked},
-    {"raw-view-bound", scan_raw_indexed_checked},
-    {"raw-indexed-checked", scan_raw_indexed_checked},
+// raw-view-indexed and raw-view-prefix deliberately reuse scan_raw_indexed and
+// scan_raw_view_full: their Arrow counterparts are the same unchecked Value
+// scans, differing only in where the bound comes from.
+constexpr Scan kScans[] = {
+    {"raw-indexed", scan_raw_indexed, true},
+    {"checked-indexed", scan_checked_indexed, false},
+    {"optional-indexed", scan_optional_indexed, false},
+    {"raw-scan", scan_raw, true},
+    {"optional-scan", scan_optional, false},
+    {"raw-view-indexed", scan_raw_indexed, true},
+    {"raw-view-full", scan_raw_view_full, true},
+    {"raw-view-prefix", scan_raw_view_full, true},
+    {"raw-mutable-scan", scan_raw, true},
+    {"raw-indexed-bound", scan_raw_indexed_checked, true},
+    {"raw-view-bound", scan_raw_indexed_checked, true},
+    {"raw-indexed-checked", scan_raw_indexed_checked, true},
 };
 
-std::uint32_t expected_sum(const char* mode, int oi, int di)
+std::uint32_t expected_sum(const Scan& s, int oi, int di)
 {
-    if (std::strcmp(mode, "raw-indexed") == 0 || std::strcmp(mode, "raw-scan") == 0 ||
-        std::strcmp(mode, "raw-view-indexed") == 0 ||
-        std::strcmp(mode, "raw-view-full") == 0 ||
-        std::strcmp(mode, "raw-view-prefix") == 0 ||
-        std::strcmp(mode, "raw-mutable-scan") == 0 ||
-        std::strcmp(mode, "raw-indexed-bound") == 0 ||
-        std::strcmp(mode, "raw-view-bound") == 0 ||
-        std::strcmp(mode, "raw-indexed-checked") == 0)
-    {
-        return kRawSum[oi];
-    }
-    return kCheckedSum[oi][di];
+    return s.raw ? kRawSum[oi] : kCheckedSum[oi][di];
 }
 
 std::string lower(std::string s)
@@ -309,18 +291,19 @@ int main(int argc, char** argv)
     std::printf("## Arrow Int32 reads: slots=%d, offsets=0,5, null densities=0,10,50,90\n", kSlots);
     std::printf("CHECKSUMS (asserted before any timing)\n");
 
-    std::shared_ptr<arrow::Int32Array> fulls[4];
-    for (int di = 0; di < 4; ++di)
+    constexpr int kNumDensities = static_cast<int>(std::size(cb::kDensities));
+    std::shared_ptr<arrow::Int32Array> fulls[kNumDensities];
+    for (int di = 0; di < kNumDensities; ++di)
     {
-        fulls[di] = build_int32(kSlots + kOffsets[1], kDensities[di]);
+        fulls[di] = build_int32(kSlots + kOffsets[1], cb::kDensities[di]);
     }
 
     // Verification: every case, always, so both drivers print the same 64
     // checksum lines regardless of any --filter.
-    std::shared_ptr<arrow::Int32Array> typed[2][4];
+    std::shared_ptr<arrow::Int32Array> typed[2][kNumDensities];
     for (int oi = 0; oi < 2; ++oi)
     {
-        for (int di = 0; di < 4; ++di)
+        for (int di = 0; di < kNumDensities; ++di)
         {
             typed[oi][di] = std::static_pointer_cast<arrow::Int32Array>(
                 fulls[di]->Slice(kOffsets[oi], kSlots)
@@ -328,17 +311,17 @@ int main(int argc, char** argv)
             for (const Scan& s : kScans)
             {
                 const std::uint32_t got = s.fn(*typed[oi][di], kSlots);
-                const std::uint32_t exp = expected_sum(s.mode, oi, di);
+                const std::uint32_t exp = expected_sum(s, oi, di);
                 std::printf(
                     "CHECKSUM offset=%d null=%d mode=%s got=0x%08x expected=0x%08x\n",
-                    kOffsets[oi], kDensities[di], s.mode, static_cast<unsigned>(got),
+                    kOffsets[oi], cb::kDensities[di], s.mode, static_cast<unsigned>(got),
                     static_cast<unsigned>(exp)
                 );
                 if (got != exp)
                 {
                     std::printf(
                         "MISMATCH mode=%s offset=%d null=%d\n", s.mode, kOffsets[oi],
-                        kDensities[di]
+                        cb::kDensities[di]
                     );
                     return 1;
                 }
@@ -384,12 +367,12 @@ int main(int argc, char** argv)
     // join them line by line.
     for (int oi = 0; oi < 2; ++oi)
     {
-        for (int di = 0; di < 4; ++di)
+        for (int di = 0; di < kNumDensities; ++di)
         {
             const arrow::Int32Array* p = typed[oi][di].get();
             for (const Scan& s : kScans)
             {
-                const std::string name = case_name(kOffsets[oi], kDensities[di], s.mode);
+                const std::string name = case_name(kOffsets[oi], cb::kDensities[di], s.mode);
                 if (!filter.empty() && lower(name).find(filter) == std::string::npos)
                 {
                     continue;

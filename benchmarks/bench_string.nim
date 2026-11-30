@@ -13,11 +13,7 @@ proc main() =
     for i in 0 ..< full:
       v[i] = "value-" & $i
     v)
-  let allValidity = (block:
-    var v = newSeq[bool](full)
-    for i in 0 ..< v.len:
-      v[i] = i mod 10 != 0
-    v)
+  let allValidity = validityFor(full, 10)
 
   bench("StringArray.new", sizeList,
         proc(n: int): seq[string] = allVals[0 ..< n],
@@ -68,7 +64,6 @@ proc main() =
         proc(vals: seq[string]) =
           let a = newLargeStringArray(vals, nullable = false)
           keep a.len)
-  keep sinkValue()
   finish()
 
 when isMainModule:

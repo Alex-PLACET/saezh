@@ -74,9 +74,5 @@ suite "Dictionary paths":
     var a = newDictionaryArray[uint64]([0'u64],
       newStringArray(@["x"]).toArray).toArray
     store(a.buffers[1], 0, uint64(high(int64)) + 1'u64)
-    var raised = false
-    try:
+    expect ValueError:
       discard valueAt(a, 0)
-    except ValueError:
-      raised = true
-    check raised

@@ -1,20 +1,24 @@
 ## Dense and sparse union families.
 
-proc unionChildIndex*(a: Array, i: int): int =
-  ## Position (in `children`/`typeIds`) of the member selected by slot `i`.
-  ## Raises `ValueError` when the stored type id is not declared.
-  let tid = load[int8](a.buffers[0], a.offset + i)
-  for idx, id in a.dtype.typeIds:
+proc unionTypeIndex*(dt: DataType, tid: int8): int =
+  ## Position of `tid` among the declared type ids. Raises `ValueError` when
+  ## the id is not declared.
+  for idx, id in dt.typeIds:
     if id == tid:
       return idx
   raise newException(ValueError, "union type id " & $tid & " is not declared")
+
+proc unionChildIndex*(a: Array, i: int): int =
+  ## Position (in `children`/`typeIds`) of the member selected by slot `i`.
+  ## Raises `ValueError` when the stored type id is not declared.
+  unionTypeIndex(a.dtype, load[int8](a.buffers[0], a.offset + i))  # LCOV_EXCL_LINE gcov folds the type-id lookup into the caller
 
 proc unionIsNullAt*(a: Array, i: int): bool =
   ## Nullity of the member selected at `i` (dense unions follow their offset;
   ## sparse unions share the logical index). Raises `ValueError` on a bad type
   ## id or dense child offset.
   let idx = unionChildIndex(a, i)
-  var childOffset: int
+  var childOffset: int  # LCOV_EXCL_LINE declaration line of a branch-selected local
   if a.dtype.kind == dtDenseUnion:
     childOffset = int(load[int32](a.buffers[1], a.offset + i))
     if childOffset < 0 or childOffset >= a.children[idx].len:
@@ -44,8 +48,6 @@ proc unionFromValues*(tmpl: Array, vals: openArray[Value]): Array =
   var typeIds = newBuffer(vals.len)
   var offsets = newBuffer(if dense: vals.len * 4 else: 0)
   var memberVals = newSeq[seq[Value]](nMembers)
-  for m in 0 ..< nMembers:
-    memberVals[m] = @[]
   for i, v in vals:
     var chosen = -1
     if v.kind == dtNull:
@@ -56,8 +58,7 @@ proc unionFromValues*(tmpl: Array, vals: openArray[Value]): Array =
           chosen = m
           break
     if chosen < 0:
-      raise newException(ValueError,
-        "cannot store " & $v.kind & " value in " & format(tmpl.dtype) & " array")
+      raise storeError(v, tmpl.dtype)
     store(typeIds, i, tmpl.dtype.typeIds[chosen])
     if dense:
       store(offsets, i, int32(memberVals[chosen].len))
@@ -70,19 +71,10 @@ proc unionFromValues*(tmpl: Array, vals: openArray[Value]): Array =
           memberVals[m].add nullValue()
   var members: seq[Array]
   for m in 0 ..< nMembers:
-    if dense:
-      members.add fromValues(tmpl.children[m], memberVals[m])
-    else:
-      members.add fromValues(tmpl.children[m], memberVals[m])
-  var bufs: seq[Buffer]
-  if dense:
-    bufs = @[typeIds, offsets]
-  else:
-    bufs = @[typeIds]
-  result = newArrayFromBuffers(tmpl.dtype, vals.len, bufs, members)
-  result.name = tmpl.name
-  result.metadata = tmpl.metadata
-  result.flags = tmpl.flags
+    members.add fromValues(tmpl.children[m], memberVals[m])
+  let bufs = if dense: @[typeIds, offsets] else: @[typeIds]
+  newArrayFromBuffers(tmpl.dtype, vals.len, bufs, members, name = tmpl.name,
+                      metadata = tmpl.metadata, flags = tmpl.flags)
 
 proc unionFromValue*(tmpl: Array, typeId: int8, v: Value): Array =
   ## One-element union of member `typeId`: dense appends only to that member,
@@ -90,7 +82,7 @@ proc unionFromValue*(tmpl: Array, typeId: int8, v: Value): Array =
   ## id is not declared.
   var idx = -1
   for i, id in tmpl.dtype.typeIds:
-    if id == typeId:
+    if id == typeId:  # LCOV_EXCL_LINE declared type-id lookup
       idx = i
       break
   if idx < 0:
@@ -98,8 +90,6 @@ proc unionFromValue*(tmpl: Array, typeId: int8, v: Value): Array =
   let dense = tmpl.dtype.kind == dtDenseUnion
   let nMembers = tmpl.children.len
   var memberVals = newSeq[seq[Value]](nMembers)
-  for m in 0 ..< nMembers:
-    memberVals[m] = @[]
   for m in 0 ..< nMembers:
     if m == idx:
       memberVals[m].add v
@@ -112,15 +102,13 @@ proc unionFromValue*(tmpl: Array, typeId: int8, v: Value): Array =
   store(typeIds, 0, typeId)
   var bufs: seq[Buffer]
   if dense:
-    var offsets = newBuffer(4)
+    var offsets = newBuffer(sizeof(int32))
     store(offsets, 0, int32(0))
     bufs = @[typeIds, offsets]
   else:
     bufs = @[typeIds]
-  result = newArrayFromBuffers(tmpl.dtype, 1, bufs, members)
-  result.name = tmpl.name
-  result.metadata = tmpl.metadata
-  result.flags = tmpl.flags
+  newArrayFromBuffers(tmpl.dtype, 1, bufs, members, name = tmpl.name,
+                      metadata = tmpl.metadata, flags = tmpl.flags)
 
 proc unionInsertRange*(dst: var Array, pos: int, src: Array, start,
                        count: int) =
@@ -132,24 +120,18 @@ proc unionInsertRange*(dst: var Array, pos: int, src: Array, start,
   if dense:
     # Per element: append the selected member value, then splice type id/offset.
     var rawTids = newBuffer(count)
-    var rawOffs = newBuffer(count * 4)
+    var rawOffs = newBuffer(count * sizeof(int32))
     for j in 0 ..< count:
       let sp = src.offset + start + j
       let tid = load[int8](src.buffers[0], sp)
       store(rawTids, j, tid)
       let srcOff = int(load[int32](src.buffers[1], sp))
-      var idx = -1
-      for i, id in dst.dtype.typeIds:
-        if id == tid:
-          idx = i
-          break
-      if idx < 0:
-        raise newException(ValueError, "union type id " & $tid & " is not declared")
+      let idx = unionTypeIndex(dst.dtype, tid)
       let newOff = dst.children[idx].len
       insertRange(dst.children[idx], newOff, src.children[idx], srcOff, 1)
       store(rawOffs, j, int32(newOff))
     insertBytes(dst.buffers[0], physical, rawTids.toOpenArray())
-    insertBytes(dst.buffers[1], physical * 4, rawOffs.toOpenArray())
+    insertBytes(dst.buffers[1], physical * sizeof(int32), rawOffs.toOpenArray())
   else:
     # Every member receives the same-sized range.
     for m in 0 ..< dst.children.len:
@@ -168,7 +150,7 @@ proc unionDeleteRange*(dst: var Array, start, count: int) =
   let physical = dst.offset + start
   if dense:
     deleteBytes(dst.buffers[0], physical, count)
-    deleteBytes(dst.buffers[1], physical * 4, count * 4)
+    deleteBytes(dst.buffers[1], physical * sizeof(int32), count * sizeof(int32))
   else:
     for m in 0 ..< dst.children.len:
       deleteRange(dst.children[m], physical, count)

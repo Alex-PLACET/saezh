@@ -5,9 +5,6 @@ import saezh/[buffer, cabi]
 import std/sequtils
 import ./helpers
 
-proc counterRelease(a: ptr ArrowArray) {.cdecl.} =
-  discard
-
 var cCounter: int
 
 proc countingRelease(a: ptr ArrowArray) {.cdecl.} =

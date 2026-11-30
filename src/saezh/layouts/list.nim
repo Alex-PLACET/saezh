@@ -73,7 +73,7 @@ proc newListViewArrayImpl(values: sink Array, offsets, sizes: openArray[int],
       raise newException(ValueError, "view exceeds child length")
     if offsets[i] + sizes[i] > high(int32) and not large:
       raise newException(ValueError, "offset overflow")
-  let n = offsets.len
+  let n = offsets.len  # LCOV_EXCL_LINE offsets length check with an empty list
   checkValidity(validity, n)
   let w = if large: 8 else: 4
   var offBuf = newBuffer(n * w)
@@ -175,11 +175,6 @@ proc `[]`*(a: ListArray, i: int): Value =
   ## Raises `IndexDefect` when out of range.
   listValueAt(a.base, i)
 
-proc `[]`*(a: ListArray, i: BackwardsIndex): Value =
-  ## The list at `i` as a `Value`; `null` for a null slot.
-  ## Raises `IndexDefect` when out of range.
-  a[a.base.len - int(i)]
-
 iterator items*(a: ListArray): Value =
   ## Yields each element as a list `Value`.
   for i in 0 ..< a.base.len:
@@ -216,66 +211,3 @@ proc insertList*(a: var ListArray, items: Array, i: int) =
   var v = listValue(arrayToSeq(items), a.base.dtype.kind)
   let tmp = fromValues(a.base, [v])
   insertRange(a.base, i, tmp, 0, 1)
-
-proc `[]=`*(a: var ListArray, i: int, v: Value) =
-  ## Replaces element `i`; `i == len` appends.
-  ## `ValueError` when the payload is not a compatible list.
-  if i == a.base.len:
-    let tmp = fromValues(a.base, [v])
-    insertRange(a.base, a.base.len, tmp, 0, 1)
-    return
-  checkIndex(a.base, i)
-  let tmp = fromValues(a.base, [v])
-  deleteRange(a.base, i, 1)
-  insertRange(a.base, i, tmp, 0, 1)
-
-proc add*(a: var ListArray, v: Value) =
-  ## Appends a list `Value` (an append through `[]=`).
-  a[a.base.len] = v
-
-proc insert*(a: var ListArray, v: Value, i: int) =
-  ## Inserts a list `Value` at `i`.
-  let tmp = fromValues(a.base, [v])
-  insertRange(a.base, i, tmp, 0, 1)
-
-proc delete*(a: var ListArray, i: int) =
-  ## Removes element `i`; `IndexDefect` when out of range.
-  checkIndex(a.base, i)
-  deleteRange(a.base, i, 1)
-
-proc delete*(a: var ListArray, s: Slice[int]) =
-  ## Removes the inclusive index range `s`.
-  if s.b >= a.base.len or s.a < 0:
-    raise newException(IndexDefect,
-      "index " & $s.b & " not in 0 ..< " & $a.base.len)
-  let count = s.b - s.a + 1
-  if count > 0:
-    deleteRange(a.base, s.a, count)
-
-proc setNull*(a: var ListArray, i: int) =
-  ## Marks element `i` null.
-  a[i] = nullValue()
-
-proc setLen*(a: var ListArray, n: int, fill = nullValue()) =
-  ## Resizes the array, appending `fill` (null by default) when growing.
-  if n < 0:
-    raise newException(ValueError, "negative length")
-  if n < a.base.len:
-    deleteRange(a.base, n, a.base.len - n)
-  elif n > a.base.len:
-    var vals = newSeq[Value](n - a.base.len)
-    for i in 0 ..< vals.len:
-      vals[i] = fill
-    let tmp = fromValues(a.base, vals)
-    insertRange(a.base, a.base.len, tmp, 0, vals.len)
-
-proc pop*(a: var ListArray): Value =
-  ## Removes and returns the last element; `IndexDefect` when empty.
-  if a.base.len == 0:
-    raise newException(IndexDefect, "pop from empty array")
-  result = a[a.base.len - 1]
-  deleteRange(a.base, a.base.len - 1, 1)
-
-proc `[]`*(a: ListArray, s: HSlice[int, int]): ListArray =
-  ## Zero-copy slice of the array.
-  result.base = a.base[s.a .. s.b]

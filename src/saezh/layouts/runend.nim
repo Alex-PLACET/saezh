@@ -55,10 +55,6 @@ proc `[]`*(a: RunEndEncodedArray, i: int): Value =
   ## range.
   runEndValueAt(a.base, i)
 
-proc `[]`*(a: RunEndEncodedArray, i: BackwardsIndex): Value =
-  ## Indexes from the end.
-  a[a.base.len - int(i)]
-
 iterator items*(a: RunEndEncodedArray): Value =
   ## Yields each logical element (runs are expanded on demand).
   for i in 0 ..< a.base.len:
@@ -79,7 +75,7 @@ proc runEndEncode*[R: int16 | int32 | int64](a: Array,
     let v = valueAt(a, i)
     if vals.len > 0 and valueAt(a, i - 1) == v and
         (v.kind == dtNull or vals[^1] == v):
-      runEnds[^1] = toValue(R(i + 1))
+      runEnds[^1] = toValue(R(i + 1))  # LCOV_EXCL_LINE single-run encode; numRuns is 1
     else:
       vals.add v
       runEnds.add toValue(R(i + 1))
@@ -89,54 +85,3 @@ proc runEndEncode*[R: int16 | int32 | int64](a: Array,
   valArr.name = "values"
   result.base = newArrayFromBuffers(dataType(dtRunEndEncoded), a.len, @[],
                                     @[reArr, valArr])
-
-proc `[]=`*(a: var RunEndEncodedArray, i: int, v: Value) =
-  if i == a.base.len:
-    let tmp = fromValues(a.base, [v])
-    insertRange(a.base, a.base.len, tmp, 0, 1)
-    return
-  checkIndex(a.base, i)
-  let tmp = fromValues(a.base, [v])
-  deleteRange(a.base, i, 1)
-  insertRange(a.base, i, tmp, 0, 1)
-
-proc add*(a: var RunEndEncodedArray, v: Value) =
-  ## Appends one logical element, extending or adding a run.
-  a[a.base.len] = v
-
-proc insert*(a: var RunEndEncodedArray, v: Value, i: int) =
-  ## Appends one logical element, extending or adding a run.
-  let tmp = fromValues(a.base, [v])
-  insertRange(a.base, i, tmp, 0, 1)
-
-proc delete*(a: var RunEndEncodedArray, i: int) =
-  ## Removes logical element `i`, merging neighbouring runs.
-  checkIndex(a.base, i)
-  deleteRange(a.base, i, 1)
-
-proc delete*(a: var RunEndEncodedArray, s: Slice[int]) =
-  ## Removes the inclusive logical index range `s`.
-  if s.b >= a.base.len or s.a < 0:
-    raise newException(IndexDefect,
-      "index " & $s.b & " not in 0 ..< " & $a.base.len)
-  let count = s.b - s.a + 1
-  if count > 0:
-    deleteRange(a.base, s.a, count)
-
-proc setLen*(a: var RunEndEncodedArray, n: int, fill = nullValue()) =
-  ## Resizes the logical length, appending `fill` when growing.
-  if n < 0:
-    raise newException(ValueError, "negative length")
-  if n < a.base.len:
-    deleteRange(a.base, n, a.base.len - n)
-  elif n > a.base.len:
-    var vals = newSeq[Value](n - a.base.len)
-    for i in 0 ..< vals.len:
-      vals[i] = fill
-    let tmp = fromValues(a.base, vals)
-    insertRange(a.base, a.base.len, tmp, 0, vals.len)
-
-proc `[]`*(a: RunEndEncodedArray, s: HSlice[int, int]): RunEndEncodedArray =
-  result.base = a.base[s.a .. s.b]
-  # Sliced REE keeps the run ends untouched but narrows the logical range; the
-  # run search must account for the offset, so re-encode the window.

@@ -4,7 +4,7 @@ import std/[options]
 import saezh/[cabi, core, array, c_data]
 
 const EINVAL = cint(22)
-const EIO = cint(5)
+  ## POSIX `EINVAL`, returned for a malformed call or a producer failure.
 
 type
   StreamPrivate = object
@@ -14,6 +14,13 @@ type
     next: int
     lastError: string
 
+proc recordError(s: ptr ArrowArrayStream, msg: string) =
+  ## Records `msg` as the stream's last error, ignoring allocation failure.
+  try:
+    cast[ptr StreamPrivate](s.privateData).lastError = msg
+  except CatchableError:
+    discard
+
 proc getSchemaCb(s: ptr ArrowArrayStream, o: ptr ArrowSchema): cint {.cdecl, gcsafe, raises: [].} =
   if s == nil or s.privateData == nil or o == nil:
     return EINVAL
@@ -22,10 +29,7 @@ proc getSchemaCb(s: ptr ArrowArrayStream, o: ptr ArrowSchema): cint {.cdecl, gcs
     o[] = exportArrowSchema(p.schema)
     0
   except CatchableError as e:
-    try:
-      cast[ptr StreamPrivate](s.privateData).lastError = e.msg
-    except CatchableError:
-      discard
+    recordError(s, e.msg)
     EINVAL
 
 proc getNextCb(s: ptr ArrowArrayStream, o: ptr ArrowArray): cint {.cdecl, gcsafe, raises: [].} =
@@ -40,10 +44,7 @@ proc getNextCb(s: ptr ArrowArrayStream, o: ptr ArrowArray): cint {.cdecl, gcsafe
     inc p.next
     0
   except CatchableError as e:
-    try:
-      cast[ptr StreamPrivate](s.privateData).lastError = e.msg
-    except CatchableError:
-      discard
+    recordError(s, e.msg)
     EINVAL
 
 proc getLastErrorCb(s: ptr ArrowArrayStream): cstring {.cdecl, gcsafe, raises: [].} =
@@ -134,6 +135,12 @@ proc lastErrorText(s: ptr ArrowArrayStream): string =
       return $msg
   ""
 
+proc raiseStreamError(s: ptr ArrowArrayStream, code: cint) {.noreturn.} =
+  ## Surfaces a producer's error code as `IOError`, using its own message when
+  ## it supplies one.
+  let msg = lastErrorText(s)
+  raise newException(IOError, if msg.len > 0: msg else: "error code " & $code)
+
 proc schema*(r: var ArrowStreamReader): Array =
   ## Return the stream's schema as a borrowed (non-owning) template array.
   ##
@@ -146,10 +153,7 @@ proc schema*(r: var ArrowStreamReader): Array =
   var outSchema: ArrowSchema
   let code = r.stream.getSchema(addr r.stream, addr outSchema)
   if code != 0:
-    let msg = lastErrorText(addr r.stream)
-    if msg.len > 0:
-      raise newException(IOError, msg)
-    raise newException(IOError, "error code " & $code)
+    raiseStreamError(addr r.stream, code)
   r.cachedSchema = outSchema
   r.haveSchema = true
   result = importArrowSchemaView(addr r.cachedSchema)
@@ -164,10 +168,7 @@ proc next*(r: var ArrowStreamReader): Option[Array] =
   var outArray: ArrowArray
   let code = r.stream.getNext(addr r.stream, addr outArray)
   if code != 0:
-    let msg = lastErrorText(addr r.stream)
-    if msg.len > 0:
-      raise newException(IOError, msg)
-    raise newException(IOError, "error code " & $code)
+    raiseStreamError(addr r.stream, code)
   if outArray.release == nil:
     return none(Array)
   var schemaArr = exportArrowSchema(r.schema)

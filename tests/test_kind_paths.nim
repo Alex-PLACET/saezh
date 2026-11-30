@@ -6,8 +6,6 @@ import saezh
 import saezh/ops
 import ./helpers
 
-proc arr[T](vals: openArray[T]): Array = newPrimitiveArray[T](@vals).toArray
-
 suite "Every list kind through the ops engine":
   ltest "large list insert/delete/concat":
     var child = arr([1'i32, 2, 3])

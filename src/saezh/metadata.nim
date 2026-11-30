@@ -4,7 +4,7 @@ import ./buffer
 
 proc addInt32(s: var string, v: int32) =
   var x = v
-  var bytes: array[4, char]
+  var bytes: array[sizeof(int32), char]
   copyMem(addr bytes[0], addr x, 4)
   for c in bytes:
     s.add c
@@ -31,8 +31,8 @@ proc decodeMetadata*(p: pointer): seq[(string, string)] =
   var off = 0
   template readInt32(): int32 =
     var x: int32
-    copyMem(addr x, offsetPtr(cast[pointer](bytes), off), 4)
-    off += 4
+    copyMem(addr x, offsetPtr(cast[pointer](bytes), off), sizeof(int32))
+    off += sizeof(int32)
     x
   let count = readInt32()
   if count < 0:

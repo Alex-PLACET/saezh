@@ -85,10 +85,6 @@ proc `[]`*[K: DictKey](a: DictionaryArray[K], i: int): Value =
     raise newException(ValueError, "dictionary key out of range")
   valueAt(a.base.dict[0], k)
 
-proc `[]`*[K: DictKey](a: DictionaryArray[K], i: BackwardsIndex): Value =
-  ## Indexes from the end.
-  a[a.base.len - int(i)]
-
 iterator items*[K: DictKey](a: DictionaryArray[K]): Value =
   ## Iterates decoded values, `nullValue()` for nulls.
   for i in 0 ..< a.base.len:
@@ -128,67 +124,3 @@ proc dictionaryEncode*[K: DictKey](a: Array, _: typedesc[K]): DictionaryArray[K]
   dict.name = "dictionary"
   newDictionaryArrayImpl(keys, validity, dict, false, true, a.name,
                          a.metadata)
-
-proc `[]=`*[K: DictKey](a: var DictionaryArray[K], i: int, v: Value) =
-  ## Replaces element `i`, adding `v` to the dictionary when absent; the
-  ## dictionary is compacted. `i == len(a)` appends.
-  if i == a.base.len:
-    let tmp = fromValues(a.base, [v])
-    insertRange(a.base, a.base.len, tmp, 0, 1)
-    return
-  checkIndex(a.base, i)
-  let tmp = fromValues(a.base, [v])
-  deleteRange(a.base, i, 1)
-  insertRange(a.base, i, tmp, 0, 1)
-
-proc add*[K: DictKey](a: var DictionaryArray[K], v: Value) =
-  ## Appends `v`, inserting it into the dictionary when absent.
-  a[a.base.len] = v
-
-proc insert*[K: DictKey](a: var DictionaryArray[K], v: Value, i: int) =
-  ## Inserts `v` before index `i`, extending the dictionary as needed.
-  let tmp = fromValues(a.base, [v])
-  insertRange(a.base, i, tmp, 0, 1)
-
-proc delete*[K: DictKey](a: var DictionaryArray[K], i: int) =
-  ## Removes element `i`, compacting the dictionary afterwards.
-  ##
-  ## Raises `IndexDefect` when out of range.
-  checkIndex(a.base, i)
-  deleteRange(a.base, i, 1)
-
-proc delete*[K: DictKey](a: var DictionaryArray[K], s: Slice[int]) =
-  ## Removes the inclusive slice `s` and compacts the dictionary.
-  ##
-  ## Raises `IndexDefect` when out of bounds.
-  if s.b >= a.base.len or s.a < 0:
-    raise newException(IndexDefect,
-      "index " & $s.b & " not in 0 ..< " & $a.base.len)
-  let count = s.b - s.a + 1
-  if count > 0:
-    deleteRange(a.base, s.a, count)
-
-proc setNull*[K: DictKey](a: var DictionaryArray[K], i: int) =
-  ## Marks element `i` null.
-  a[i] = nullValue()
-
-proc setLen*[K: DictKey](a: var DictionaryArray[K], n: int,
-                         fill = nullValue()) =
-  ## Resizes to `n`, growing with `fill` (null by default).
-  ##
-  ## Raises `ValueError` for a negative length.
-  if n < 0:
-    raise newException(ValueError, "negative length")
-  if n < a.base.len:
-    deleteRange(a.base, n, a.base.len - n)
-  elif n > a.base.len:
-    var vals = newSeq[Value](n - a.base.len)
-    for i in 0 ..< vals.len:
-      vals[i] = fill
-    let tmp = fromValues(a.base, vals)
-    insertRange(a.base, a.base.len, tmp, 0, vals.len)
-
-proc `[]`*[K: DictKey](a: DictionaryArray[K], s: HSlice[int, int]):
-    DictionaryArray[K] =
-  ## Zero-copy slice; the dictionary is shared unchanged.
-  result.base = a.base[s.a .. s.b]

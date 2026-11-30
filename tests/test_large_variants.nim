@@ -5,8 +5,6 @@ import saezh
 import saezh/[ops, core]
 import ./helpers
 
-proc arr[T](vals: openArray[T]): Array = newPrimitiveArray[T](@vals).toArray
-
 suite "int64 (large) offset variants":
   ltest "large string insert/delete":
     var a = newLargeStringArray(@["a", "bb", "ccc"])

@@ -78,6 +78,28 @@ suite "builder":
     check r.numRuns == 2
     check $r == "[1, 1, 2, 2]"
 
+  ltest "optional decimal keeps values, nulls, name and scale":
+    let d = build(@[some(Decimal[int64](value: 12345'i64, scale: 2)),
+                    none(Decimal[int64])], name = "d")
+    check d is DecimalArray[int64]
+    check d.len == 2
+    check d.name == "d"
+    check d.isNull(1)
+    check $d[0].get == "123.45"
+    check d.precision == 18
+    check d.scale == 2
+
+  ltest "optional int and uint widen to int64 and uint64":
+    let a = build(@[some(1), none(int)])
+    check a is PrimitiveArray[int64]
+    check a.len == 2
+    check a[0] == some(1'i64)
+    check a.isNull(1)
+    let b = build(@[some(1'u), none(uint)])
+    check b is PrimitiveArray[uint64]
+    check b[0] == some(1'u64)
+    check b.isNull(1)
+
   ltest "empty input":
     let a = build(newSeq[int]())
     check a.len == 0
