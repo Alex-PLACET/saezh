@@ -163,14 +163,12 @@ with a message naming the type (`invalid <format> array: …`,
 cannot be mutated in place and raise `ValueError` when they are.
 ## Performance
 
-ns/element, median, 0 % null. Sizes and method are in `benchmarks/RESULTS.md`
-and `benchmarks/RESULTS-cross.md`; rerun `nimble bench` and `nimble benchCross`
-on the target machine before quoting them — the numbers are hardware- and
-pinning-specific.
+Median of 5 repetitions, after one warmup. Rerun `nimble bench` and
+`nimble benchCross` on the target machine before quoting them.
 
-Int32 read probe (16 381 slots, `run_reads.sh`):
+Int32 read probe — 16 381 slots, 0 % null (`run_reads.sh`):
 
-| Read path | saezh | Arrow C++ |
+| Read path | saezh (ns/element) | Arrow C++ (ns/element) |
 |---|---:|---:|
 | Raw scan (`values` iterator) | **0.12** | 0.15 |
 | Raw scan, explicit bound (`rawValues(n)`) | **0.12** | 0.16 |
@@ -181,10 +179,10 @@ Int32 read probe (16 381 slots, `run_reads.sh`):
 | `Option[T]` indexed (`[]`) | **2.64** | 7.26 |
 | `isNull` + value, 50 % null | 3.08 | **1.21** |
 
-Full sweep at 100 000 elements (`benchmarks/RESULTS-cross.md`; each column is
-that implementation's fastest public path for the layout, mode in parentheses):
+Full sweep — 100 000 elements, 0 % null, each column its fastest public path
+(mode in parentheses), from `benchmarks/RESULTS-cross.md`:
 
-| Layout | saezh | Arrow C++ |
+| Layout | saezh (ns/element) | Arrow C++ (ns/element) |
 |---|---:|---:|
 | `Int32Array` (raw) | 1.68 | **0.12** |
 | `Int64Array` (raw) | 1.68 | **0.14** |
@@ -197,19 +195,12 @@ that implementation's fastest public path for the layout, mode in parentheses):
 | `MapArray` (optional) | 396.44 | **0.79** |
 | `DictionaryArray` (optional) | 32 938.60 | **0.12** |
 
-Nested and dictionary layouts are the gap, and it widens with the array:
-`isNullAt`, `valueAt` and `isNull` take the 184-byte value-semantic `Array` by
-value, so every element read deep-copies the buffers. `DictionaryArray` reads at
-499, 1 479, 13 679 and 134 257 ns/element for 100, 1 000, 10 000 and 100 000
-elements — O(n²). Taking those receivers as pointers (as `mapValueAt` already
-does) is the fix; it is not applied here.
+Append, 100 000 elements, from `benchmarks/RESULTS.md`:
 
-Writes (`benchmarks/RESULTS.md`, 100 000 elements):
-
-| Case | Before | After | Speedup |
+| Case | Before (ns/element) | After (ns/element) | Speedup (×) |
 |---|---:|---:|---:|
-| `PrimitiveArray[int32].add` | 236.6 | 16.3 | 14.5× |
-| `StringArray.add` (7-byte strings) | 347.0 | 42.1 | 8.2× |
+| `PrimitiveArray[int32].add` | 236.6 | 16.3 | 14.5 |
+| `StringArray.add` (7-byte strings) | 347.0 | 42.1 | 8.2 |
 
 ## Development
 
