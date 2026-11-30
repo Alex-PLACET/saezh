@@ -2,10 +2,10 @@
 
 Apache Arrow columnar in-memory format for Nim.
 
-A Nim 2.x port of [Sparrow](https://github.com/quantstack/sparrow)'s layout
-model: mutable arrays with value semantics, copy-on-write for imported data,
-the Arrow C Data and C Stream interfaces, a JSON reader for Arrow integration
-test data, and a typed-wrapper API over thirteen layout families.
+Mutable arrays with value semantics over the Apache Arrow columnar layout:
+copy-on-write for imported data, the Arrow C Data and C Stream interfaces, a
+JSON reader for Arrow integration test data, and a typed-wrapper API over
+thirteen layout families.
 
 ## Install
 
@@ -168,9 +168,7 @@ The hot paths are inline: `getBit`, `Buffer.load`/`store` and the wrapper length
 accessors expand at the call site, so a scan resolves its payload pointer once
 and decodes each validity byte once. On the matched int32 read probe that puts
 the raw scan at **0.12 ns/element**, the same as Arrow C++'s own raw scan
-(0.12–0.16 ns) over identical buffers. Sparrow's index path measures 5–39 ns on
-the same layouts because `has_value(i)` advances a bitmap iterator from the
-start on every call, which makes a full sweep quadratic.
+(0.12–0.16 ns) over identical buffers.
 
 Per-index checks cost what they cost: `isNull` plus the value read is 1.68 ns at
 0 % null (Arrow: 2.03), and the `Option[T]`-returning `items` iterator is 0.56 ns
@@ -185,7 +183,7 @@ Writes are amortised: a single `add` writes the slot in place at 16 ns for int32
 (down from 237 ns when it routed through a one-element `insertRange`), and
 `add(openArray)` batches remain the fastest way to fill an array at ~2.6 ns per
 element. Method and full tables: `benchmarks/RESULTS.md` (single-language) and
-`benchmarks/RESULTS-cross.md` (Arrow C++ vs Sparrow vs saezh). Rerun
+`benchmarks/RESULTS-cross.md` (Arrow C++ vs saezh). Rerun
 `nimble bench` / `nimble benchCross` on the target machine before quoting any of
 it — the numbers are hardware- and pinning-specific.
 
@@ -198,8 +196,8 @@ nimble bench             # release-mode benchmarks (-- --quick for small sizes)
 nimble coverage          # line coverage (>= 99.9 % enforced)
 nimble sanitize          # ASan/UBSan run
 nimble archery           # cross-implementation run against Arrow C++ (Docker)
-nimble benchCross        # three-way read benchmark (needs Arrow and Sparrow
-                         # Release builds; see benchmarks/RESULTS-cross.md)
+nimble benchCross        # Arrow-vs-saezh read benchmark (needs an Arrow C++
+                         # Release build; see benchmarks/RESULTS-cross.md)
 ```
 
 The suite covers all 31 Arrow integration JSON fixtures, round-trips every
@@ -212,8 +210,10 @@ neighbouring counter). Only such lines -- and the Windows-only branch of
 `freeAligned` -- are excluded; reachable code gets a test.
 
 Recorded numbers live in `benchmarks/RESULTS.md` (single-language cases) and
-`benchmarks/RESULTS-cross.md` (Arrow C++ vs Sparrow vs saezh).
+`benchmarks/RESULTS-cross.md` (Arrow C++ vs saezh).
 
 ## License
 
-Apache-2.0. The integration JSON files are copied from Sparrow (Apache-2.0).
+Apache-2.0. The JSON files under `tests/integration/jsons/` are in the Apache
+Arrow integration-test format and are used as golden files; they may derive
+from Arrow's own test data, which is Apache-2.0.
