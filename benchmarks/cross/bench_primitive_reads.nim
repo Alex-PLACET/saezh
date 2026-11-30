@@ -42,6 +42,7 @@ const
   Modes = ["raw-indexed", "checked-indexed", "optional-indexed",
            "raw-scan", "optional-scan", "raw-view-indexed",
            "raw-view-full", "raw-view-prefix", "raw-mutable-scan",
+           "raw-indexed-bound",
            "raw-indexed-checked"]
   # XOR of the read int32s; row 0 = offset 0, row 1 = offset 5. Raw paths
   # include the payload of null slots (it is always written); checked and
@@ -112,6 +113,17 @@ proc optionalScan(a: PrimitiveArray[int32], n: int): int32 {.noinline.} =
 # Ordinary object parameters borrow their input; only constructing/copying a
 # read view transfers buffer ownership, outside timing.
 
+proc rawIndexedBound(a: PrimitiveArray[int32], n: int): int32 {.noinline.} =
+  ## Separate `n`, but the accessor is told the same bound, so its check folds
+  ## into the loop count; it still raises for an out-of-range index.
+  var acc = 0'i32
+  if n >= 0 and n <= a.len:
+    for i in 0 ..< n:
+      acc = acc xor a.value(i, n)
+  barrier()
+  keep acc
+  acc
+
 proc rawViewIndexed(view: PrimitiveReadView[int32], n: int): int32 {.noinline.} =
   ## `n` validated once by `values(n)`, which then iterates a zero-copy window
   ## so the loop bound and the accessor's bound are the same value.
@@ -162,6 +174,7 @@ proc runScan(mode: string, a: PrimitiveArray[int32],
   of "optional-indexed": optionalIndexed(a, n)
   of "raw-scan": rawScan(a, n)
   of "optional-scan": optionalScan(a, n)
+  of "raw-indexed-bound": rawIndexedBound(a, n)
   of "raw-view-indexed": rawViewIndexed(view, n)
   of "raw-view-full": rawViewFull(view, n)
   of "raw-view-prefix": rawViewPrefix(view.prefixTo(n), n)
@@ -183,7 +196,8 @@ proc buildFull(density: int): PrimitiveArray[int32] =
 proc expectedSum(mode: string, oi, di: int): uint32 =
   case mode
   of "raw-indexed", "raw-scan", "raw-view-indexed", "raw-view-full",
-     "raw-view-prefix", "raw-mutable-scan", "raw-indexed-checked":
+     "raw-view-prefix", "raw-mutable-scan", "raw-indexed-bound",
+     "raw-indexed-checked":
     RawSum[oi]
   else:
     CheckedSum[oi][di]
@@ -245,6 +259,7 @@ proc main() =
       timeCase(off, d, "raw-view-full", rawViewFull, gView)
       timeCase(off, d, "raw-view-prefix", rawViewPrefix, gPrefix)
       timeCase(off, d, "raw-mutable-scan", rawMutableScan, gArr)
+      timeCase(off, d, "raw-indexed-bound", rawIndexedBound, gArr)
       timeCase(off, d, "raw-indexed-checked", rawIndexed, gArr)
 
   keep sinkValue()

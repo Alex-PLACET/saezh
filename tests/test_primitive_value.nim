@@ -233,6 +233,37 @@ suite "primitive owning read views":
       for v in win.rawValues(4):
         discard v
 
+  ltest "value(i, bound) hoists the limit but still checks":
+    var a = newPrimitiveArray[int32]([10'i32, 20, 30, 40])
+    check a.value(0, 4) == 10'i32
+    check a.value(3, 4) == 40'i32
+    # the bound is a real check: out-of-range still raises
+    for i in [-1, 4, 99]:
+      var caught = false
+      try: discard a.value(i, 4)
+      except IndexDefect: caught = true
+      check caught
+    # a bound wider than the array cannot escape the array's own length
+    for i in [4, 5, 99]:
+      var caught = false
+      try: discard a.value(i, 100)
+      except IndexDefect: caught = true
+      check caught
+    check a.value(3, 100) == 40'i32
+    # a tighter bound is honoured too
+    var caught = false
+    try: discard a.value(2, 2)
+    except IndexDefect: caught = true
+    check caught
+    # the two-argument form is unchanged
+    check a.value(1) == 20'i32
+    # works for bit-packed bools and on slices
+    var bits = newPrimitiveArray[bool]([true, false, true, true])
+    check bits.value(2, 4) == true
+    var s = a[1 .. 3]
+    check s.value(0, s.len) == 20'i32
+    check s.value(2, s.len) == 40'i32
+
   ltest "rawValues(n) validates once and tracks mutation":
     var a = newPrimitiveArray[int32]([5'i32, 6, 7, 8])
     var got: seq[int32]

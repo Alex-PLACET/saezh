@@ -18,16 +18,22 @@ proc len*[T: PrimitiveType](h: PrimitiveReadHeader[T]): int {.inline.} =
   ## Logical element count of the header.
   h.length
 
-proc makeReadHeader*[T: PrimitiveType](a: Array): PrimitiveReadHeader[T] =
-  result.length = a.len
-  if a.len > 0:
-    let data = a.buffers[1].dataPtr
-    when T is bool:
-      result.data = offsetPtr(data, a.offset shr 3)
-      result.bitOffset = a.offset and 7
-    else:
-      result.data = cast[pointer](cast[uint](data) +
-        uint(a.offset) * uint(sizeof(T)))
+template makeReadHeader*[T: PrimitiveType](a: Array): PrimitiveReadHeader[T] =
+  ## A template: as a proc, `a` (a 184-byte value-semantic `Array`) is copied
+  ## into the parameter on every call, which dominated per-element header
+  ## construction. Expansion reads the caller's array in place.
+  block:
+    var h: PrimitiveReadHeader[T]
+    h.length = a.len
+    if a.len > 0:
+      let data = a.buffers[1].dataPtr
+      when T is bool:
+        h.data = offsetPtr(data, a.offset shr 3)
+        h.bitOffset = a.offset and 7
+      else:
+        h.data = cast[pointer](cast[uint](data) +
+          uint(a.offset) * uint(sizeof(T)))
+    h
 
 template headerLen*[T: PrimitiveType](h: PrimitiveReadHeader[T]): int =
   ## Kept as an alias so existing call sites read clearly.

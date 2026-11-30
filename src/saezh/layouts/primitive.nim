@@ -137,18 +137,25 @@ proc value*[T: PrimitiveType; I: int = int](a: PrimitiveArray[T], i: I): T {.inl
   rawPrimitiveValue(T, a.base.buffers[1].dataPtr,
     cast[int](uint(a.base.offset) + uint(i)))
 
-template value*[T: PrimitiveType](a: PrimitiveArray[T], i: int): T =
+template value*[T: PrimitiveType](a: PrimitiveArray[T], i: int,
+                                   bound: int = -1): T =
   ## Raw slot value ignoring validity; raises `IndexDefect` out of range.
   ##
-  ## Expand native bounds checks in the caller, avoiding a procedure's
-  ## goto-exception poll per slot. The int-constrained proc overload above
-  ## preserves first-class `value[T]` callbacks.
+  ## The check is always performed; `bound` only selects the tighter limit to
+  ## check against, so a loop over a known `n` can pass `n` and let the
+  ## compiler fold the comparison into the loop. Omit it to check against
+  ## `a.len`.
+  ##
+  ## A template, so the native bounds check expands in the caller rather than
+  ## becoming a per-slot goto-exception poll. The int-constrained proc overload
+  ## above keeps `value[T]` usable as a first-class callback.
   block:
     let source = unsafeAddr(a.asArray)
     let index = i
+    let limit = (if bound >= 0: min(bound, source[].length) else: source[].length)
     when T is bool:
       var v: T
-      if index < 0 or index >= source[].length:
+      if index < 0 or index >= limit:
         checkIndex(source[], index)
       else:
         v = rawPrimitiveValue(T, source[].buffers[1].dataPtr,
@@ -162,7 +169,7 @@ template value*[T: PrimitiveType](a: PrimitiveArray[T], i: int): T =
       let data = source[].buffers[1].dataPtr
       let slots = cast[ptr UncheckedArray[Slot]](data)
       discard unsafeAddr slots.toOpenArray(
-        0, cast[int](uint(source[].length) - 1'u))[index]
+        0, cast[int](uint(limit) - 1'u))[index]
       {.pop.}
       rawPrimitiveValue(T, data,
         cast[int](uint(source[].offset) + uint(index)))
