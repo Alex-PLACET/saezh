@@ -161,31 +161,55 @@ with a message naming the type (`invalid <format> array: …`,
 `cannot store <kind> value in <format> array`). Out-of-range indexing raises
 `IndexDefect`. Sliced nested, union, run-end-encoded and dictionary arrays
 cannot be mutated in place and raise `ValueError` when they are.
-
 ## Performance
 
-The hot paths are inline: `getBit`, `Buffer.load`/`store` and the wrapper length
-accessors expand at the call site, so a scan resolves its payload pointer once
-and decodes each validity byte once. On the matched int32 read probe that puts
-the raw scan at **0.12 ns/element**, the same as Arrow C++'s own raw scan
-(0.12–0.16 ns) over identical buffers.
+ns/element, median, 0 % null. Sizes and method are in `benchmarks/RESULTS.md`
+and `benchmarks/RESULTS-cross.md`; rerun `nimble bench` and `nimble benchCross`
+on the target machine before quoting them — the numbers are hardware- and
+pinning-specific.
 
-Per-index checks cost what they cost: `isNull` plus the value read is 1.68 ns at
-0 % null (Arrow: 2.03), and the `Option[T]`-returning `items` iterator is 0.56 ns
-(Arrow: 3.01) because it hoists the payload pointer and decodes a whole validity
-byte at a time. At 50 % null the balance flips — 3.08 ns against Arrow's 1.21 —
-since each slot now branches unpredictably. Nested layouts are the real gap:
-`[]` returns an owned `Value` with allocated field and key sequences, so
-`StructArray` reads at ~93 ns/element against Arrow's 0.96. Closing that needs a
-borrowing view API, a design change rather than a fix.
+Int32 read probe (16 381 slots, `run_reads.sh`):
 
-Writes are amortised: a single `add` writes the slot in place at 16 ns for int32
-(down from 237 ns when it routed through a one-element `insertRange`), and
-`add(openArray)` batches remain the fastest way to fill an array at ~2.6 ns per
-element. Method and full tables: `benchmarks/RESULTS.md` (single-language) and
-`benchmarks/RESULTS-cross.md` (Arrow C++ vs saezh). Rerun
-`nimble bench` / `nimble benchCross` on the target machine before quoting any of
-it — the numbers are hardware- and pinning-specific.
+| Read path | saezh | Arrow C++ |
+|---|---:|---:|
+| Raw scan (`values` iterator) | **0.12** | 0.15 |
+| Raw scan, explicit bound (`rawValues(n)`) | **0.12** | 0.16 |
+| Raw indexed (`value(i)`) | 0.85 | **0.12** |
+| Raw indexed, checked (`value(i, n)`) | **0.51** | 0.71 |
+| `isNull` + value | **1.68** | 2.03 |
+| `Option[T]` iterator (`items`) | **0.56** | 3.01 |
+| `Option[T]` indexed (`[]`) | **2.64** | 7.26 |
+| `isNull` + value, 50 % null | 3.08 | **1.21** |
+
+Full sweep at 100 000 elements (`benchmarks/RESULTS-cross.md`; each column is
+that implementation's fastest public path for the layout, mode in parentheses):
+
+| Layout | saezh | Arrow C++ |
+|---|---:|---:|
+| `Int32Array` (raw) | 1.68 | **0.12** |
+| `Int64Array` (raw) | 1.68 | **0.14** |
+| `Float64Array` (raw) | 1.59 | **0.29** |
+| `BooleanArray` (raw) | 2.29 | **0.66** |
+| `StringArray` (raw) | 9.77 | **0.14** |
+| `FixedSizeBinaryArray` (raw) | 1.86 | **0.36** |
+| `ListArray` (checked) | 370.70 | **0.81** |
+| `StructArray` (optional) | 307.77 | **0.12** |
+| `MapArray` (optional) | 396.44 | **0.79** |
+| `DictionaryArray` (optional) | 32 938.60 | **0.12** |
+
+Nested and dictionary layouts are the gap, and it widens with the array:
+`isNullAt`, `valueAt` and `isNull` take the 184-byte value-semantic `Array` by
+value, so every element read deep-copies the buffers. `DictionaryArray` reads at
+499, 1 479, 13 679 and 134 257 ns/element for 100, 1 000, 10 000 and 100 000
+elements — O(n²). Taking those receivers as pointers (as `mapValueAt` already
+does) is the fix; it is not applied here.
+
+Writes (`benchmarks/RESULTS.md`, 100 000 elements):
+
+| Case | Before | After | Speedup |
+|---|---:|---:|---:|
+| `PrimitiveArray[int32].add` | 236.6 | 16.3 | 14.5× |
+| `StringArray.add` (7-byte strings) | 347.0 | 42.1 | 8.2× |
 
 ## Development
 
