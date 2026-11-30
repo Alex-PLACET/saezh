@@ -162,6 +162,33 @@ with a message naming the type (`invalid <format> array: …`,
 `IndexDefect`. Sliced nested, union, run-end-encoded and dictionary arrays
 cannot be mutated in place and raise `ValueError` when they are.
 
+## Performance
+
+The hot paths are inline: `getBit`, `Buffer.load`/`store` and the wrapper length
+accessors expand at the call site, so a scan resolves its payload pointer once
+and decodes each validity byte once. On the matched int32 read probe that puts
+the raw scan at **0.12 ns/element**, the same as Arrow C++'s own raw scan
+(0.12–0.16 ns) over identical buffers. Sparrow's index path measures 5–39 ns on
+the same layouts because `has_value(i)` advances a bitmap iterator from the
+start on every call, which makes a full sweep quadratic.
+
+Per-index checks cost what they cost: `isNull` plus the value read is 1.68 ns at
+0 % null (Arrow: 2.03), and the `Option[T]`-returning `items` iterator is 0.56 ns
+(Arrow: 3.01) because it hoists the payload pointer and decodes a whole validity
+byte at a time. At 50 % null the balance flips — 3.08 ns against Arrow's 1.21 —
+since each slot now branches unpredictably. Nested layouts are the real gap:
+`[]` returns an owned `Value` with allocated field and key sequences, so
+`StructArray` reads at ~93 ns/element against Arrow's 0.96. Closing that needs a
+borrowing view API, a design change rather than a fix.
+
+Writes are amortised: a single `add` writes the slot in place at 16 ns for int32
+(down from 237 ns when it routed through a one-element `insertRange`), and
+`add(openArray)` batches remain the fastest way to fill an array at ~2.6 ns per
+element. Method and full tables: `benchmarks/RESULTS.md` (single-language) and
+`benchmarks/RESULTS-cross.md` (Arrow C++ vs Sparrow vs saezh). Rerun
+`nimble bench` / `nimble benchCross` on the target machine before quoting any of
+it — the numbers are hardware- and pinning-specific.
+
 ## Development
 
 ```
