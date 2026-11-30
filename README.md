@@ -179,21 +179,25 @@ Int32 read probe — 16 381 slots, 0 % null (`run_reads.sh`):
 | `Option[T]` indexed (`[]`) | **2.64** | 7.26 |
 | `isNull` + value, 50 % null | 3.08 | **1.21** |
 
-Full sweep — 100 000 elements, 0 % null, each column its fastest public path
-(mode in parentheses), from `benchmarks/RESULTS-cross.md`:
+Full sweep — 100 000 elements, 0 % null, from `benchmarks/RESULTS-cross.md`.
+Both columns are the same read mode; `raw` is the bare accessor, `checked` adds
+an explicit null test, `optional` returns the native null-capable type:
 
-| Layout | saezh (ns/element) | Arrow C++ (ns/element) |
-|---|---:|---:|
-| `Int32Array` (raw) | 1.68 | **0.12** |
-| `Int64Array` (raw) | 1.68 | **0.14** |
-| `Float64Array` (raw) | 1.59 | **0.29** |
-| `BooleanArray` (raw) | 2.29 | **0.66** |
-| `StringArray` (raw) | 9.77 | **0.14** |
-| `FixedSizeBinaryArray` (raw) | 1.86 | **0.36** |
-| `ListArray` (checked) | 370.70 | **0.81** |
-| `StructArray` (optional) | 307.77 | **0.12** |
-| `MapArray` (optional) | 396.44 | **0.79** |
-| `DictionaryArray` (optional) | 32 938.60 | **0.12** |
+| Layout | Mode | saezh (ns/element) | Arrow C++ (ns/element) |
+|---|---|---:|---:|
+| `Int32Array` | raw | 1.68 | **0.12** |
+| `Int64Array` | raw | 1.68 | **0.14** |
+| `Float64Array` | raw | 1.59 | **0.29** |
+| `BooleanArray` | raw | 2.29 | **0.66** |
+| `StringArray` | raw | 9.77 | **0.14** |
+| `FixedSizeBinaryArray` | raw | 1.86 | **0.36** |
+| `ListArray` | checked | 370.70 | **1.67** |
+| `StructArray` | checked | 316.98 | **0.93** |
+| `MapArray` | checked | 404.91 | **1.60** |
+| `DictionaryArray` | checked | 134 257.37 | **0.93** |
+
+saezh has no public raw accessor for the four nested/encoded layouts, so those
+rows use `checked` — the cheapest mode available for both sides.
 
 Append, 100 000 elements, from `nimble bench` (`results_primitive.md`,
 `results_string.md`):
