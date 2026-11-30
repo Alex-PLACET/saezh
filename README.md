@@ -195,12 +195,13 @@ Full sweep — 100 000 elements, 0 % null, each column its fastest public path
 | `MapArray` (optional) | 396.44 | **0.79** |
 | `DictionaryArray` (optional) | 32 938.60 | **0.12** |
 
-Append, 100 000 elements, from `benchmarks/RESULTS.md`:
+Append, 100 000 elements, from `nimble bench` (`results_primitive.md`,
+`results_string.md`):
 
-| Case | Before (ns/element) | After (ns/element) | Speedup (×) |
-|---|---:|---:|---:|
-| `PrimitiveArray[int32].add` | 236.6 | 16.3 | 14.5 |
-| `StringArray.add` (7-byte strings) | 347.0 | 42.1 | 8.2 |
+| Case | Median (ns/element) | Median (ns/op) |
+|---|---:|---:|
+| `PrimitiveArray[int32].add` | 15.08 | 1 508 007.9 |
+| `StringArray.add` (7-byte strings) | 48.50 | 4 850 145.8 |
 
 ## Development
 
