@@ -76,11 +76,14 @@ proc toValue*[T](d: Decimal[T]): Value =
   ## Wraps a decimal; `T` selects the `dtDecimal32/64/128/256` kind and the
   ## unscaled value is stored in an `Int256`.
   when T is int32:
-    result = Value(kind: dtDecimal32, decVal: toInt256(int64(d.value)), decScale: d.scale)
+    result = Value(kind: dtDecimal32, decVal: toInt256(int64(d.value)),
+        decScale: d.scale)
   elif T is int64:
-    result = Value(kind: dtDecimal64, decVal: toInt256(int64(d.value)), decScale: d.scale)
+    result = Value(kind: dtDecimal64, decVal: toInt256(int64(d.value)),
+        decScale: d.scale)
   elif T is Int128:
-    result = Value(kind: dtDecimal128, decVal: toInt256(d.value), decScale: d.scale)
+    result = Value(kind: dtDecimal128, decVal: toInt256(d.value),
+        decScale: d.scale)
   else:
     result = Value(kind: dtDecimal256, decVal: d.value, decScale: d.scale)
 
@@ -196,7 +199,7 @@ proc `$`*(v: Value): string =
     result = $v.daysTimeVal.days & "d" & $v.daysTimeVal.milliseconds & "ms"
   of dtIntervalMonthDayNanoseconds:
     result = $v.mdnVal.months & "M" & $v.mdnVal.days & "d" &
-      $v.mdnVal.nanoseconds & "ns"  # LCOV_EXCL_LINE continuation line of the month-day-nano string
+      $v.mdnVal.nanoseconds & "ns" # LCOV_EXCL_LINE continuation line of the month-day-nano string
   of listKinds:
     var parts: seq[string]
     for item in v.listVal:

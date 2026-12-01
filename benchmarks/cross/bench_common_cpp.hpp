@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -64,6 +65,10 @@ inline constexpr int kUnionChildCount = 2;
 inline constexpr int kVerifyCount = 16;
 inline constexpr int kVerifyDensity = 50;
 
+// `--verify-cases` shape: every layout, mode and density at this size, each
+// real body run once and its XOR checksum printed instead of timed.
+inline constexpr int kVerifyCaseCount = 19;
+
 // Rows are collected then printed as one Markdown table per (layout, mode).
 struct Row
 {
@@ -118,9 +123,53 @@ Timing time_case(Body&& body, int n)
     return Timing{samples[kRepetitions / 2], samples[0]};
 }
 
+struct Options
+{
+    bool quick = false;
+    bool verify = false;
+    bool verify_cases = false;
+    std::string filter;
+};
+
+inline bool matches(std::string_view name, std::string_view filter)
+{
+    return filter.empty() ||
+        std::search(name.begin(), name.end(), filter.begin(), filter.end(),
+                    [](unsigned char a, unsigned char b) {
+                        return std::tolower(a) == std::tolower(b);
+                    }) != name.end();
+}
+
+inline std::string case_name(std::string_view layout, std::string_view mode, int density)
+{
+    return std::string(layout) + " — " + std::string(mode) + " [" + std::to_string(density) + "%]";
+}
+
+// The options this process was started with; the case runner needs the
+// filter and --verify-cases flag without threading them through every body.
+inline Options& options()
+{
+    static Options opts;
+    return opts;
+}
+
 template <class Body>
 void run_case(std::string layout, std::string mode, std::string impl, int size, int density, Body&& body)
 {
+    const std::string name = case_name(layout, mode, density);
+    if (!matches(name, options().filter))
+    {
+        return;
+    }
+    if (options().verify_cases)
+    {
+        // Run the real body once and print what it folded into the sink, the
+        // same contract as the Nim driver.
+        g_sink = 0;
+        body();
+        std::printf("%s\t%d\t%lld\n", name.c_str(), size, static_cast<long long>(g_sink));
+        return;
+    }
     const Timing timing = time_case(body, size);
     rows().push_back(Row{std::move(layout), std::move(mode), std::move(impl), size, density,
                          timing.median_ns_per_elem, timing.min_ns_per_elem});
@@ -231,12 +280,6 @@ inline std::string string_value(int i)
     return "v" + std::to_string(i);
 }
 
-// Command-line shape shared by both drivers.
-struct Options
-{
-    bool quick = false;
-    bool verify = false;
-};
 
 inline Options parse_options(int argc, char** argv)
 {
@@ -252,12 +295,26 @@ inline Options parse_options(int argc, char** argv)
         {
             opts.verify = true;
         }
+        else if (arg == "--verify-cases")
+        {
+            opts.verify_cases = true;
+        }
+        else if (arg.substr(0, 9) == "--filter:")
+        {
+            opts.filter = std::string(arg.substr(9));
+        }
     }
+    options() = opts;
     return opts;
 }
 
+
 inline std::vector<int> run_sizes(const Options& opts)
 {
+    if (opts.verify_cases)
+    {
+        return {kVerifyCaseCount};
+    }
     const int* src = opts.quick ? std::begin(kQuickSizes) : std::begin(kFullSizes);
     const int* end = opts.quick ? std::end(kQuickSizes) : std::end(kFullSizes);
     return {src, end};

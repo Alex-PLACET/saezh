@@ -24,9 +24,9 @@ proc listViewRange*(a: Array, i: int): (int, int) =
   let off = if wide:
     int(load[int64](a.buffers[1], physical))
   else:
-    int(load[int32](a.buffers[1], physical))  # LCOV_EXCL_LINE gcov folds the int32 arm into the int64 one
+    int(load[int32](a.buffers[1], physical)) # LCOV_EXCL_LINE gcov folds the int32 arm into the int64 one
   let size = if wide:
-    int(load[int64](a.buffers[2], physical))  # LCOV_EXCL_LINE int64 list-view offset read
+    int(load[int64](a.buffers[2], physical)) # LCOV_EXCL_LINE int64 list-view offset read
   else:
     int(load[int32](a.buffers[2], physical))
   (off, off + size)
@@ -39,7 +39,7 @@ proc listValueAt*(a: Array, i: int): Value =
   var lo, hi: int
   case a.dtype.kind
   of dtList, dtLargeList:
-    (lo, hi) = listOffsets(a, i)  # LCOV_EXCL_LINE list-offset range read
+    (lo, hi) = listOffsets(a, i) # LCOV_EXCL_LINE list-offset range read
   of dtListView, dtLargeListView:
     (lo, hi) = listViewRange(a, i)
   of dtFixedSizeList:
@@ -149,11 +149,13 @@ proc listInsertRange*(dst: var Array, pos: int, src: Array, start, count: int) =
       srcLo = int(load[int64](src.buffers[1], src.offset + start))
       srcHi = int(load[int64](src.buffers[1], src.offset + start + count))
     else:
-      srcLo = int(load[int32](src.buffers[1], src.offset + start))  # LCOV_EXCL_LINE gcov folds the int32 arm into the int64 one
+      srcLo = int(load[int32](src.buffers[1], src.offset +
+          start)) # LCOV_EXCL_LINE gcov folds the int32 arm into the int64 one
       srcHi = int(load[int32](src.buffers[1], src.offset + start + count))
     var dstOff: int
     if wide:
-      dstOff = int(load[int64](dst.buffers[1], physical))  # LCOV_EXCL_LINE int64 destination offset
+      dstOff = int(load[int64](dst.buffers[1],
+          physical)) # LCOV_EXCL_LINE int64 destination offset
     else:
       dstOff = int(load[int32](dst.buffers[1], physical))
     let childCount = srcHi - srcLo
@@ -173,7 +175,8 @@ proc listInsertRange*(dst: var Array, pos: int, src: Array, start, count: int) =
     var raw = newBuffer(count * w)
     for j in 1 .. count:
       let v = if wide:
-        load[int64](src.buffers[1], src.offset + start + j)  # LCOV_EXCL_LINE int64 source offset in the splice loop
+        load[int64](src.buffers[1], src.offset + start +
+            j) # LCOV_EXCL_LINE int64 source offset in the splice loop
       else:
         int64(load[int32](src.buffers[1], src.offset + start + j))
       let shifted = v - srcLo + dstOff
@@ -229,8 +232,10 @@ proc listDeleteRange*(dst: var Array, start, count: int) =
       lo = int(load[int64](dst.buffers[1], physical))
       hi = int(load[int64](dst.buffers[1], physical + count))
     else:
-      lo = int(load[int32](dst.buffers[1], physical))  # LCOV_EXCL_LINE int32 destination offset on delete
-      hi = int(load[int32](dst.buffers[1], physical + count))  # LCOV_EXCL_LINE int32 end offset on delete
+      lo = int(load[int32](dst.buffers[1],
+          physical)) # LCOV_EXCL_LINE int32 destination offset on delete
+      hi = int(load[int32](dst.buffers[1], physical +
+          count)) # LCOV_EXCL_LINE int32 end offset on delete
     let childCount = hi - lo
     for j in physical + 1 .. dst.offset + dst.length:
       let v = if wide:
@@ -357,7 +362,7 @@ proc mapFromValues*(tmpl: Array, vals: openArray[Value]): Array =
       if v.kind != dtMap:
         raise storeError(v, tmpl.dtype)
       setBit(validBuf.dataPtr, i, true)
-      if v.mapKeys.len != v.mapVals.len:  # LCOV_EXCL_LINE gcov folds the key/value count check into its raise
+      if v.mapKeys.len != v.mapVals.len: # LCOV_EXCL_LINE gcov folds the key/value count check into its raise
         raise newException(ValueError, "map value has mismatched keys and values")
       for j, k in v.mapKeys:
         allKeys.add k

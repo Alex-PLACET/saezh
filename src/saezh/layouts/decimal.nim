@@ -81,6 +81,12 @@ proc precision*[T: int32 | int64 | Int128 | Int256](a: DecimalArray[T]): int =
   ## Maximum number of significant decimal digits.
   a.base.dtype.precision
 
+template readHeader*[T: int32 | int64 | Int128 | Int256](a: DecimalArray[T]):
+    PrimitiveReadHeader[T] =
+  ## Header over the unscaled storage values (`readAt`) and validity
+  ## (`isNull`); hoist it out of hot loops, valid while `a` is unmodified.
+  makeReadHeader[T](a.base)
+
 proc rawValue[T: int32 | int64 | Int128 | Int256](a: DecimalArray[T],
                                                   i: int): T =
   load[T](a.base.buffers[1], a.base.offset + i)
@@ -94,7 +100,8 @@ proc `[]`*[T: int32 | int64 | Int128 | Int256](
   if isNullAt(a.base, i):
     none(Decimal[T])
   else:
-    some(Decimal[T](value: a.rawValue(i), scale: a.base.dtype.scale))  # LCOV_EXCL_LINE Option decimal element access
+    some(Decimal[T](value: a.rawValue(i),
+        scale: a.base.dtype.scale)) # LCOV_EXCL_LINE Option decimal element access
 
 iterator items*[T: int32 | int64 | Int128 | Int256](
     a: DecimalArray[T]): Option[Decimal[T]] =
@@ -152,7 +159,7 @@ proc add*[T: int32 | int64 | Int128 | Int256](
     a: var DecimalArray[T], v: Option[Decimal[T]]) =
   ## Appends one optional value, rescaled to the array's scale on write.
   let tmp = oneScaled(a, v)
-  insertRange(a.base, a.base.len, tmp.base, 0, 1)  # LCOV_EXCL_LINE decimal add path
+  insertRange(a.base, a.base.len, tmp.base, 0, 1) # LCOV_EXCL_LINE decimal add path
 
 proc add*[T: int32 | int64 | Int128 | Int256](
     a: var DecimalArray[T], v: Decimal[T]) =

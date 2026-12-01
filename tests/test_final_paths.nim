@@ -374,7 +374,8 @@ suite "Nested and borrowed view exports":
     var ex = exportArrowView(src)
     # The sizes buffer reports the byte length of each data buffer, not of one
     # value: all three long values land in the same buffer here.
-    let sizes = cast[ptr UncheckedArray[int64]](ex.array.buffers[ex.array.nBuffers - 1])
+    let sizes = cast[ptr UncheckedArray[int64]](ex.array.buffers[
+        ex.array.nBuffers - 1])
     check sizes[0] == int64(many[0].len + many[1].len + many[2].len)
     let back = importArrowView(addr ex.array, addr ex.schema)
     check back.len == 3
@@ -386,7 +387,7 @@ suite "Large-list offset paths":
   ltest "insertRange and deleteRange with int64 offsets":
     var child = newPrimitiveArray[int32]([1'i32, 2, 3, 4, 5, 6]).toArray
     var dst = newLargeListArray(child, [0, 2, 4, 6]).toArray
-    var src = newLargeListArray(child, [0, 2, 5]).toArray   # 2 elements
+    var src = newLargeListArray(child, [0, 2, 5]).toArray # 2 elements
     dst.insertRange(1, src, 0, 2)
     check dst.len == 5
     check $dst == "[[1, 2], [1, 2], [3, 4, 5], [3, 4], [5, 6]]"
@@ -494,7 +495,8 @@ suite "Closing the remaining single-hit branches":
     check s.fieldCount == 2
 
   ltest "record batch column-length mismatch":
-    var rb = newRecordBatch(@["x"], @[newPrimitiveArray[int32]([1'i32]).toArray])
+    var rb = newRecordBatch(@["x"], @[newPrimitiveArray[int32]([
+        1'i32]).toArray])
     expect ValueError:
       rb.add("y", newPrimitiveArray[int32]([1'i32, 2]).toArray)
     check rb.contains("x")
@@ -524,7 +526,7 @@ suite "Closing the remaining single-hit branches":
     check d.len == 2
     check d.isNull(1)
     d.insert(@[Decimal[int32](value: 7'i32, scale: 2)]
-             .mapIt(some(it)), 2)
+      .mapIt(some(it)), 2)
     check d.len == 3
     check d[2].get.value == 7'i32
 
@@ -662,5 +664,6 @@ suite "Explicit single-statement branches":
     check a[1].bytesVal == "c"
 
   ltest "record batch contains returns false for a missing name":
-    var rb = newRecordBatch(@["a"], @[newPrimitiveArray[int32]([1'i32]).toArray])
+    var rb = newRecordBatch(@["a"], @[newPrimitiveArray[int32]([
+        1'i32]).toArray])
     check not rb.contains("nope")

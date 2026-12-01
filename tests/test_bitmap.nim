@@ -37,6 +37,28 @@ suite "bitmap":
     check countClearBits(b.dataPtr, 199, 1) == 1
     check countClearBits(b.dataPtr, 0, 0) == 0
 
+  ltest "byte-wise validity preserves offsets and partial tails":
+    for pattern in 0 ..< 4:
+      var model = newSeq[bool](47)
+      for i in 0 ..< model.len:
+        model[i] = case pattern
+          of 0: false
+          of 1: true
+          of 2: (i mod 2) == 0
+          else: (i mod 7) == 3
+      let bitmap = packBits(model)
+      for start in 0 ..< 16:
+        for length in [0, 1, 7, 8, 9, 15, 16, 31, 32]:
+          var seen: seq[bool]
+          for valid in bitmapValidity(bitmap.dataPtr, start, length):
+            seen.add valid
+          check seen == model[start ..< start + length]
+    for length in [-1, 0, 1, 7, 8, 9, 16, 31]:
+      var seen: seq[bool]
+      for valid in bitmapValidity(nil, 13, length):
+        seen.add valid
+      check seen == newSeqWith(max(length, 0), true)
+
   ltest "copyBits":
     let src = packBits(@[true, false, true, true, false, false, true, false, true])
     var dst = newBuffer(2)

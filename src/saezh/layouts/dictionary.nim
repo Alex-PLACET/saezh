@@ -1,5 +1,76 @@
 ## `DictionaryArray[K]`: dictionary-encoded values.
 
+{.push overflowChecks: off.}
+  # Header arithmetic stays plain: offsets are validated at construction
+  # and stored arithmetic on them must not cost a per-element `jo`.
+
+# --- read header ------------------------------------------------------------
+
+type DictionaryReadHeader*[K: DictKey] = object
+  ## Zero-copy snapshot: raw keys with their validity, plus the dictionary
+  ## entries' validity and length.
+  keys*: PrimitiveReadHeader[K]
+  dictValidity*: ValidityBits
+  dictLength*: int
+
+template readHeader*[K: DictKey](a: DictionaryArray[K]): DictionaryReadHeader[K] =
+  ## `ValueError` for a null, union, run-end encoded or dictionary-encoded
+  ## dictionary (its nullity is not its own bitmap).
+  block:
+    let d = addr a.base.dict[0]
+    if not ownBitmapNullity(d[]):
+      raise newException(ValueError,
+        "cannot read a " & format(d[].dtype) & " dictionary through a header")
+    DictionaryReadHeader[K](keys: makeReadHeader[K](a.base),
+      dictValidity: validityBitsAt(d[], 0), dictLength: d[].len)
+
+proc raiseDictionaryKey() {.noinline, noreturn.} =
+  raise newException(ValueError, "dictionary key out of range")
+
+template unsafeIsNull*[K: DictKey](h: DictionaryReadHeader[K], i: int): bool =
+  ## Unchecked twin of `isNull`: no bounds check; `i` must be in
+  ## `0 ..< h.keys.length`. A null key is null without a key-range check.
+  isNullBit(h.keys.validity, i) or
+    (h.dictValidity.bits != nil and
+      isNullBit(h.dictValidity, int(readRawAt(h.keys, i))))
+
+iterator validIndices*[K: DictKey](h: DictionaryReadHeader[K]): int =
+  ## Valid logical element indices: a valid key whose dictionary entry is also
+  ## valid. Skips the key bitmap a byte at a time; a dictionary bitmap is rare
+  ## enough that the entry test stays per element.
+  if h.dictValidity.bits == nil:
+    for i in validIndices(h.keys.validity.bits, h.keys.validity.shift,
+                          h.keys.length):
+      yield i
+  else:
+    for i in validIndices(h.keys.validity.bits, h.keys.validity.shift,
+                          h.keys.length):
+      let key = readRawAt(h.keys, i)
+      when K is uint64:
+        if key < uint64(h.dictLength) and
+            isNullBit(h.dictValidity.bits, h.dictValidity.shift, int(key)) == false:
+          yield i
+      else:
+        if int64(key) >= 0 and int64(key) < int64(h.dictLength) and
+            isNullBit(h.dictValidity.bits, h.dictValidity.shift, int(key)) == false:
+          yield i
+
+template isNull*[K: DictKey](h: DictionaryReadHeader[K], i: int): bool =
+  ## Logical nullity, as `DictionaryArray.isNull`: a null key or a null entry.
+  block:
+    let index = i
+    checkHeaderIndex(index, h.keys.length)
+    if isNullBit(h.keys.validity, index):
+      true
+    else:
+      let key = readRawAt(h.keys, index)
+      when K is uint64:
+        if key >= uint64(h.dictLength): raiseDictionaryKey()
+      else:
+        if int64(key) < 0 or int64(key) >= int64(h.dictLength):
+          raiseDictionaryKey()
+      isNullBit(h.dictValidity, int(key))
+
 proc newDictionaryArrayImpl*[K: DictKey](keys: openArray[K],
     keyValidity: openArray[bool], dictionary: sink Array, ordered: bool,
     nullable: bool, name: string,
@@ -124,3 +195,5 @@ proc dictionaryEncode*[K: DictKey](a: Array, _: typedesc[K]): DictionaryArray[K]
   dict.name = "dictionary"
   newDictionaryArrayImpl(keys, validity, dict, false, true, a.name,
                          a.metadata)
+
+{.pop.}

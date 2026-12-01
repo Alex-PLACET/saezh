@@ -1,5 +1,100 @@
 ## `UnionArray`: dense and sparse unions.
 
+{.push overflowChecks: off.}
+  # Header arithmetic stays plain: offsets are validated at construction
+  # and stored arithmetic on them must not cost a per-element `jo`.
+
+# --- read header ------------------------------------------------------------
+
+type UnionReadHeader* = object
+  ## Zero-copy snapshot of a dense or sparse union: type ids, dense offsets,
+  ## the logical window and the borrowed members.
+  typeIds*: ptr UncheckedArray[int8]
+  valueOffsets*: ptr UncheckedArray[int32]
+    ## Dense only; nil when sparse.
+  start*: int
+    ## Array offset.
+  length*: int
+  children*: ptr UncheckedArray[Array]
+    ## Borrowed members.
+  childIndexOf*: array[128, int8]
+    ## Type id -> member position, -1 when undeclared.
+
+template readHeader*(a: UnionArray): UnionReadHeader =
+  ## `ValueError` when a declared type id is negative.
+  block:
+    var h: UnionReadHeader
+    h.length = a.base.len
+    h.start = a.base.offset
+    if h.length > 0:
+      h.typeIds = cast[ptr UncheckedArray[int8]](
+        offsetPtr(a.base.buffers[0].dataPtr, a.base.offset))
+      if a.base.dtype.kind == dtDenseUnion:
+        h.valueOffsets = cast[ptr UncheckedArray[int32]](
+          offsetPtr(a.base.buffers[1].dataPtr, a.base.offset * sizeof(int32)))
+    if a.base.children.len > 0:
+      h.children = cast[ptr UncheckedArray[Array]](addr a.base.children[0])
+    for t in 0 ..< h.childIndexOf.len:
+      h.childIndexOf[t] = -1
+    for idx, id in a.base.dtype.typeIds:
+      if id < 0:
+        raise newException(ValueError, "union type id " & $id & " is negative")
+      h.childIndexOf[id] = int8(idx)
+    h
+
+template unsafeTypeId*(h: UnionReadHeader, i: int): int8 =
+  ## Unchecked twin of `typeId`: no bounds check; `i` must be in
+  ## `0 ..< h.length`.
+  h.typeIds[i]
+
+template typeId*(h: UnionReadHeader, i: int): int8 =
+  ## Type id of element `i`; `IndexDefect` when out of range.
+  block:
+    let index = i
+    checkHeaderIndex(index, h.length)
+    unsafeTypeId(h, index)
+
+template unsafeValueOffset*(h: UnionReadHeader, i: int): int =
+  ## Unchecked twin of `valueOffset`: no bounds check; `i` must be in
+  ## `0 ..< h.length`.
+  if h.valueOffsets == nil: cast[int](uint(h.start) + uint(i))
+  else: int(h.valueOffsets[i])
+
+template valueOffset*(h: UnionReadHeader, i: int): int =
+  ## Index of element `i` in its member: stored offset (dense) or
+  ## `start + i` (sparse).
+  block:
+    let index = i
+    checkHeaderIndex(index, h.length)
+    unsafeValueOffset(h, index)
+
+proc raiseUnionTypeId(tid: int8) {.noinline, noreturn.} =
+  raise newException(ValueError, "union type id " & $tid & " is not declared")
+
+proc raiseDenseOffset() {.noinline, noreturn.} =
+  raise newException(ValueError, "dense union child offset out of range")
+
+template unsafeIsNull*(h: UnionReadHeader, i: int): bool =
+  ## Unchecked twin of `isNull`: no bounds check; `i` must be in
+  ## `0 ..< h.length`. Undeclared type ids and dense offsets past their member
+  ## still raise `ValueError`.
+  block:
+    let tid = unsafeTypeId(h, i)
+    if tid < 0 or h.childIndexOf[tid] < 0:
+      raiseUnionTypeId(tid)
+    let member = int(h.childIndexOf[tid])
+    let off = unsafeValueOffset(h, i)
+    if h.valueOffsets != nil and (off < 0 or off >= h.children[member].len):
+      raiseDenseOffset()
+    isNullAt(h.children[member], off)
+
+template isNull*(h: UnionReadHeader, i: int): bool =
+  ## Logical nullity of the selected member, as `UnionArray.isNull`.
+  block:
+    let index = i
+    checkHeaderIndex(index, h.length)
+    unsafeIsNull(h, index)
+
 proc newSparseUnionArray*(children: sink seq[Array],
     typeIds: openArray[int8], childTypeIds: openArray[int8] = [],
     nullable = false, name = "",
@@ -131,3 +226,5 @@ proc set*(a: var UnionArray, i: int, typeId: int8, v: Value) =
   var tmp = unionFromValue(a.base, typeId, v)
   deleteRange(a.base, i, 1)
   insertRange(a.base, i, tmp, 0, 1)
+
+{.pop.}

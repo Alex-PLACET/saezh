@@ -66,16 +66,21 @@ suite "Every fixed-width payload target":
     check m.mdnVal.months == 5
 
   ltest "decimal targets of every width, with range checks":
-    check one(parseFormat("d:9,2,32"), toValue(Decimal[int32](value: 5'i32, scale: 2)))[0].decVal == toInt256(5)
-    check one(parseFormat("d:18,2,64"), toValue(Decimal[int64](value: 5'i64, scale: 2)))[0].decVal == toInt256(5)
-    check one(parseFormat("d:38,2"), toValue(Decimal[Int128](value: toInt128(5), scale: 2)))[0].decVal == toInt256(5)
-    check one(parseFormat("d:76,2,256"), toValue(Decimal[Int256](value: toInt256(5), scale: 2)))[0].decVal == toInt256(5)
+    check one(parseFormat("d:9,2,32"), toValue(Decimal[int32](value: 5'i32,
+        scale: 2)))[0].decVal == toInt256(5)
+    check one(parseFormat("d:18,2,64"), toValue(Decimal[int64](value: 5'i64,
+        scale: 2)))[0].decVal == toInt256(5)
+    check one(parseFormat("d:38,2"), toValue(Decimal[Int128](value: toInt128(5),
+        scale: 2)))[0].decVal == toInt256(5)
+    check one(parseFormat("d:76,2,256"), toValue(Decimal[Int256](
+        value: toInt256(5), scale: 2)))[0].decVal == toInt256(5)
     expect ValueError:
       discard one(parseFormat("d:9,2,32"),
                   toValue(Decimal[int64](value: 100000000000'i64, scale: 2)))
     expect ValueError:
       discard one(parseFormat("d:18,2,64"),
-                  toValue(Decimal[Int128](value: parseInt128("100000000000000000000"), scale: 2)))
+                  toValue(Decimal[Int128](value: parseInt128(
+                      "100000000000000000000"), scale: 2)))
 
   ltest "bool target only accepts bools":
     check one(dataType(dtBool), toValue(true))[0].boolVal

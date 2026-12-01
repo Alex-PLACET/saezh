@@ -20,7 +20,7 @@ proc main() =
   # "Size" is the number of JSON files parsed, so the full mode walks all 31.
   let fileCount = paths.len
   let sizes = (if config().quick: @[1, 3, min(10, fileCount)]
-               else: @[1, 5, min(10, fileCount), fileCount])
+    else: @[1, 5, min(10, fileCount), fileCount])
 
   proc load(n: int): seq[JsonNode] =
     for i in 0 ..< min(n, paths.len):
@@ -29,14 +29,14 @@ proc main() =
   bench("readJsonFile + readJsonSchema", sizes,
         load,
         proc(nodes: seq[JsonNode]) =
-          for j in nodes:
-            keep readJsonSchema(j).len)
+    for j in nodes:
+      keep readJsonSchema(j).len)
   bench("readJsonFile + readJsonBatch", sizes,
         load,
         proc(nodes: seq[JsonNode]) =
-          for j in nodes:
-            for b in 0 ..< batchCount(j):
-              keep readJsonBatch(j, b).len)
+    for j in nodes:
+      for b in 0 ..< batchCount(j):
+        keep readJsonBatch(j, b).len)
   finish()
 
 when isMainModule:

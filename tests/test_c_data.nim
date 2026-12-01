@@ -28,7 +28,8 @@ suite "C data export/import round trip":
     var withNulls = newPrimitiveArray[int32]([some(1'i32), none(int32)])
     var ex = exportArrow(withNulls.toArray)
     check afNullable in toFlagSet(ex.schema.flags)
-    var ex2 = exportArrow(newPrimitiveArray[int32]([1'i32], nullable = false).toArray)
+    var ex2 = exportArrow(newPrimitiveArray[int32]([1'i32],
+        nullable = false).toArray)
     check afNullable notin toFlagSet(ex2.schema.flags)
     check ex.array.release != nil
     check ex.schema.release != nil
@@ -67,7 +68,8 @@ suite "C data export/import round trip":
       check imported == a.toArray
       check imported.dataType.timezone == "UTC"
     block:
-      var a = newPrimitiveArray[DaysTimeInterval]([DaysTimeInterval(days: 1, milliseconds: 2)])
+      var a = newPrimitiveArray[DaysTimeInterval]([DaysTimeInterval(days: 1,
+          milliseconds: 2)])
       var ex = exportArrow(a.toArray)
       check $ex.schema.format == "tiD"
       check importArrow(ex.array, ex.schema) == a.toArray

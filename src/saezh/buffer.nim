@@ -4,8 +4,10 @@ import std/[atomics]
 import ./cabi
 
 when defined(windows):
-  proc alignedAlloc(size: int): pointer {.importc: "_aligned_malloc", header: "<malloc.h>".}
-  proc alignedFree(p: pointer) {.importc: "_aligned_free", header: "<malloc.h>".}
+  proc alignedAlloc(size: int): pointer {.importc: "_aligned_malloc",
+      header: "<malloc.h>".}
+  proc alignedFree(p: pointer) {.importc: "_aligned_free",
+      header: "<malloc.h>".}
   proc rawFree(p: pointer) {.importc: "free", header: "<stdlib.h>".}
 else:
   proc posixMemalign(p: ptr pointer, alignment: csize_t, size: csize_t): cint {.
@@ -53,7 +55,7 @@ proc freeAligned(p: pointer, size: int) {.inline.} =
   when defined(windows):
     alignedFree(p)
   else:
-    rawFree(p)  # LCOV_EXCL_LINE Windows branch of freeAligned; CI is Linux/macOS
+    rawFree(p) # LCOV_EXCL_LINE Windows branch of freeAligned; CI is Linux/macOS
 
 type
   ForeignOwner = object
@@ -82,7 +84,7 @@ proc `=copy`(dst: var ForeignRef, src: ForeignRef) =
       discard dst.p.refs.fetchAdd(1, moRelaxed)
 
 proc `=dup`(src: ForeignRef): ForeignRef =
-  result.p = src.p  # LCOV_EXCL_LINE foreign-buffer copy keeps producing bkOwned
+  result.p = src.p # LCOV_EXCL_LINE foreign-buffer copy keeps producing bkOwned
   if result.p != nil:
     discard result.p.refs.fetchAdd(1, moRelaxed)
 

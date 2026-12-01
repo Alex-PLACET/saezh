@@ -102,7 +102,7 @@ proc build*[T](values: openArray[T], name = ""): auto =
       var colVals: seq[typeof(firstVal)]
       for v in values:
         for fn2, fv2 in fieldPairs(v):
-          when fn2 == fieldName:  # LCOV_EXCL_LINE gcov folds the field-name compare into the next line
+          when fn2 == fieldName: # LCOV_EXCL_LINE gcov folds the field-name compare into the next line
             colVals.add fv2
       var col = build(colVals, fieldName).toArray
       col.name = fieldName

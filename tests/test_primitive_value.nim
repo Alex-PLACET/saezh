@@ -189,7 +189,7 @@ suite "primitive owning read views":
     check half.value(1) == 20'i32
     expect IndexDefect:
       discard half.value(2)
-    check whole.len == 4          # narrowing did not mutate the source view
+    check whole.len == 4 # narrowing did not mutate the source view
     check whole.value(3) == 40'i32
     check whole.prefixTo(0).len == 0
     expect IndexDefect:
@@ -319,7 +319,7 @@ suite "primitive owning read views":
     let view = a.readView()
     let before = bytesAllocated()
     let window = view.prefixTo(5)
-    check bytesAllocated() == before      # no buffer copied
+    check bytesAllocated() == before # no buffer copied
     check window.len == 5
     check window.value(4) == 5'i32
     # a copy of the window is trivially copyable: still no allocation
@@ -355,7 +355,8 @@ suite "primitive owning read views":
 
   ltest "foreign ownership lasts until the view dies and copies detach safely":
     var releases = 0
-    let producer = cast[ptr ReadViewProducer](allocShared0(sizeof(ReadViewProducer)))
+    let producer = cast[ptr ReadViewProducer](allocShared0(sizeof(
+        ReadViewProducer)))
     producer.payload = toBuffer([19'i32, 23, 29])
     producer.buffers[1] = producer.payload.dataPtr
     producer.releases = addr releases

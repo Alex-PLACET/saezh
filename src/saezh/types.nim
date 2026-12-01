@@ -432,7 +432,7 @@ proc bufferCountError*(k: DataTypeKind, n: int): string =
   let expected = bufferCount(k)
   if k.isViewKind:
     (if n < expected: "expected at least " & $expected & " buffers, got " & $n
-     else: "")
+      else: "")
   elif n != expected: "expected " & $expected & " buffers, got " & $n
   else: ""
 
@@ -542,7 +542,7 @@ proc toTime*(t: DateDays): times.Time =
 proc toTime*(t: DateMilliseconds): times.Time =
   ## Milliseconds since the epoch converted to a `times.Time`.
   times.fromUnix(int64(t) div millisPerSecond) +
-    initDuration(milliseconds = int64(t) mod millisPerSecond)  # LCOV_EXCL_LINE timestamp-ms conversion arithmetic
+    initDuration(milliseconds = int64(t) mod millisPerSecond) # LCOV_EXCL_LINE timestamp-ms conversion arithmetic
 
 proc toDuration*(d: DurationSeconds): times.Duration =
   ## Converts an Arrow duration to `times.Duration`.

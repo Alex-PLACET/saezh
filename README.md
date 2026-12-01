@@ -166,38 +166,38 @@ cannot be mutated in place and raise `ValueError` when they are.
 Median of 5 repetitions, after one warmup. Rerun `nimble bench` and
 `nimble benchCross` on the target machine before quoting them.
 
-Int32 read probe — 16 381 slots, 0 % null (`run_reads.sh`):
+Int32 read probe — 16 381 slots, physical offset 0, 0 % null, pinned to CPU 4
+(`run_reads.sh`):
 
 | Read path | saezh (ns/element) | Arrow C++ (ns/element) |
 |---|---:|---:|
-| Raw scan (`values` iterator) | **0.12** | 0.15 |
-| Raw scan, explicit bound (`rawValues(n)`) | **0.12** | 0.16 |
-| Raw indexed (`value(i)`) | 0.85 | **0.12** |
-| Raw indexed, checked (`value(i, n)`) | **0.51** | 0.71 |
-| `isNull` + value | **1.68** | 2.03 |
-| `Option[T]` iterator (`items`) | **0.56** | 3.01 |
-| `Option[T]` indexed (`[]`) | **2.64** | 7.26 |
-| `isNull` + value, 50 % null | 3.08 | **1.21** |
+| Raw scan (`values` iterator) | 0.07 | 0.07 |
+| Raw scan, explicit bound (`rawValues(n)`) | 0.07 | 0.07 |
+| Raw indexed (`value(i)`) | 0.40 | **0.07** |
+| Raw indexed, checked (`value(i, n)`) | 0.27 | 0.28 |
+| `isNull` + value | 0.85 | 0.98 |
+| `Option[T]` iterator (`items`) | 0.29 | 1.00 |
+| `Option[T]` indexed (`[]`) | 0.84 | 6.45 |
 
-Full sweep — 100 000 elements, 0 % null, from `benchmarks/RESULTS-cross.md`.
-Both columns are the same read mode; `raw` is the bare accessor, `checked` adds
-an explicit null test, `optional` returns the native null-capable type:
+The Arrow C++ comparison resolves typed accessors and borrowed headers before
+timing, keeping each owner alive throughout the sweeps. All three modes consume
+the same payload-derived value: `raw` ignores validity, `checked` substitutes
+zero for nulls, and `optional` wraps and consumes the value rather than presence.
+Run-end encoded rows measure forward sequential traversal in both drivers.
 
-| Layout | Mode | saezh (ns/element) | Arrow C++ (ns/element) |
-|---|---|---:|---:|
-| `Int32Array` | raw | 1.68 | **0.12** |
-| `Int64Array` | raw | 1.68 | **0.14** |
-| `Float64Array` | raw | 1.59 | **0.29** |
-| `BooleanArray` | raw | 2.29 | **0.66** |
-| `StringArray` | raw | 9.77 | **0.14** |
-| `FixedSizeBinaryArray` | raw | 1.86 | **0.36** |
-| `ListArray` | checked | 370.70 | **1.67** |
-| `StructArray` | checked | 316.98 | **0.93** |
-| `MapArray` | checked | 404.91 | **1.60** |
-| `DictionaryArray` | checked | 134 257.37 | **0.93** |
+Run `nimble benchCross -- --verify-cases` to check the actual bodies against an
+independent reference for all 20 layouts, three modes and four null densities.
+Filtered/quick runs write scratch reports; a full run writes
+`benchmarks/RESULTS-cross.md`. Full runs save Arrow's 960 measurements once in
+`benchmarks/BASELINE-arrow.md` and reuse them thereafter, retiming only saezh.
+The baseline records its source, compiler, library, host and pinned CPU; a
+context mismatch fails rather than silently rerunning Arrow. Set
+`ARROW_BASELINE` to a new file to deliberately establish a different baseline.
+Ratios use median ns/op divided by size, not rounded ns/element values.
 
-saezh has no public raw accessor for the four nested/encoded layouts, so those
-rows use `checked` — the cheapest mode available for both sides.
+`validIndices` skips empty validity bytes, fast-paths full bytes and enumerates
+set bits in mixed bytes. Run-end headers expose `runs` (including null runs)
+and `validRuns`; both yield `(logical index, physical run index)` in order.
 
 Append, 100 000 elements, from `nimble bench` (`results_primitive.md`,
 `results_string.md`):
@@ -218,6 +218,7 @@ nimble sanitize          # ASan/UBSan run
 nimble archery           # cross-implementation run against Arrow C++ (Docker)
 nimble benchCross        # Arrow-vs-saezh read benchmark (needs an Arrow C++
                          # Release build; see benchmarks/RESULTS-cross.md)
+nimble benchCross -- --verify-cases  # 240 payload checksums per driver, untimed
 ```
 
 The suite covers all 31 Arrow integration JSON fixtures, round-trips every

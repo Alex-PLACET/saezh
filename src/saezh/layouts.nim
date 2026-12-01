@@ -117,7 +117,7 @@ proc name*[A: TypedArray](a: A): string =
   ## Arrow field name of the array (empty when unset).
   a.base.name
 
-proc `name=`*[A: TypedArray](a: var A, v: string) =
+proc `name=`*[A: TypedArray](a: var A; v: string) =
   ## Sets the Arrow field name.
   a.base.name = v
 
@@ -125,11 +125,11 @@ proc metadata*[A: TypedArray](a: A): seq[(string, string)] =
   ## Field metadata key/value pairs, copied out.
   a.base.metadata
 
-proc `metadata=`*[A: TypedArray](a: var A, v: seq[(string, string)]) =
+proc `metadata=`*[A: TypedArray](a: var A; v: seq[(string, string)]) =
   ## Replaces the field metadata wholesale.
   a.base.metadata = v
 
-proc isNull*[A: TypedArray](a: A, i: int): bool {.inline.} =
+proc isNull*[A: TypedArray](a: A; i: int): bool {.inline.} =
   ## True when element `i` is null; raises `IndexDefect` when out of range.
   ##
   when A is PrimitiveArray or A is FixedSizeBinaryArray:
@@ -148,18 +148,18 @@ proc `$`*[A: TypedArray](a: A): string =
   ## Debug rendering of the underlying array.
   $a.base
 
-proc `[]`*[A: TypedArray](a: A, s: HSlice[int, int]): A =
+proc `[]`*[A: TypedArray](a: A; s: HSlice[int, int]): A =
   ## Zero-copy slice; shares the buffers and raises `IndexDefect` when the
   ## range is out of bounds.
   result.base = a.base[s.a .. s.b]
 
-proc sliceInPlace*[A: TypedArray](a: var A, start, stop: int) =
+proc sliceInPlace*[A: TypedArray](a: var A; start, stop: int) =
   ## Narrows `a` to `start ..< stop` without copying.
   sliceInPlace(a.base, start, stop)
 
 # --- construction helpers ---------------------------------------------------
 
-proc checkValidity(validity: openArray[bool], n: int) =
+proc checkValidity(validity: openArray[bool]; n: int) =
   if validity.len != 0 and validity.len != n:
     raise newException(ValueError,
       "validity length " & $validity.len & " does not match value count " & $n)
@@ -181,14 +181,14 @@ proc asOptions[T](values: openArray[T]): seq[Option[T]] =
   for i, v in values:
     result[i] = some(v)
 
-proc asOptions[T](values: openArray[T], validity: openArray[bool]): seq[Option[T]] =
+proc asOptions[T](values: openArray[T]; validity: openArray[bool]): seq[Option[T]] =
   ## `values` as options, `none` where `validity` marks a null slot.
   result = newSeq[Option[T]](values.len)
   for i, v in values:
     if validity.len == 0 or validity[i]:
       result[i] = some(v)
 
-template resizeWith(a: var TypedArray, n: int, fill: typed) =
+template resizeWith(a: var TypedArray; n: int; fill: typed) =
   ## Shared `setLen` body of the option-valued families.
   if n < 0:
     raise newException(ValueError, "negative length")
@@ -200,8 +200,8 @@ template resizeWith(a: var TypedArray, n: int, fill: typed) =
       vals[i] = fill
     a.add(vals)
 
-proc withSchema[T: TypedArray](a: sink T, name: string,
-                               metadata: openArray[(string, string)],
+proc withSchema[T: TypedArray](a: sink T; name: string;
+                               metadata: openArray[(string, string)];
                                nullable: bool): T =
   result = a
   result.base.name = name
@@ -213,59 +213,60 @@ proc withSchema[T: TypedArray](a: sink T, name: string,
 
 # --- accepts / to -----------------------------------------------------------
 
-proc accepts*[T: PrimitiveType](_: typedesc[PrimitiveArray[T]], a: Array): bool =
+proc accepts*[T: PrimitiveType](_: typedesc[PrimitiveArray[T]];
+    a: Array): bool =
   ## True when `a` holds non-dictionary values of type `T`.
   a.kind == arrowKind(T) and not a.isDictionary
 
-proc accepts*(_: typedesc[NullArray], a: Array): bool =
+proc accepts*(_: typedesc[NullArray]; a: Array): bool =
   ## True when `a` is a null array.
   a.kind == dtNull
 
 proc accepts*[V: string | seq[byte]; O: int32 | int64](
-    _: typedesc[VarBinaryArray[V, O]], a: Array): bool =
+    _: typedesc[VarBinaryArray[V, O]]; a: Array): bool =
   ## True when `a` is a non-dictionary string/binary array whose character type
   ## and offset width both match `VarBinaryArray[V, O]`.
   a.kind == varBinaryKind(V, O) and not a.isDictionary
 
-proc accepts*[V: string | seq[byte]](_: typedesc[VarBinaryViewArray[V]],
+proc accepts*[V: string | seq[byte]](_: typedesc[VarBinaryViewArray[V]];
                                      a: Array): bool =
   ## True when `a` is a non-dictionary view array of `V`.
   a.kind == arrowKind(V) and not a.isDictionary
 
-proc accepts*(_: typedesc[FixedSizeBinaryArray], a: Array): bool =
+proc accepts*(_: typedesc[FixedSizeBinaryArray]; a: Array): bool =
   ## True when `a` is a fixed-size binary array.
   a.kind == dtFixedSizeBinary and not a.isDictionary
 
-proc accepts*[T: int32 | int64 | Int128 | Int256](_: typedesc[DecimalArray[T]],
+proc accepts*[T: int32 | int64 | Int128 | Int256](_: typedesc[DecimalArray[T]];
                                                   a: Array): bool =
   ## True when `a` is a non-dictionary decimal stored in `T`.
   a.kind == arrowKind(T) and not a.isDictionary
 
-proc accepts*(_: typedesc[ListArray], a: Array): bool =
+proc accepts*(_: typedesc[ListArray]; a: Array): bool =
   ## True for any of the five list kinds.
   a.kind.isListKind
 
-proc accepts*(_: typedesc[StructArray], a: Array): bool =
+proc accepts*(_: typedesc[StructArray]; a: Array): bool =
   ## True when `a` is a struct array.
   a.kind == dtStruct
 
-proc accepts*(_: typedesc[MapArray], a: Array): bool =
+proc accepts*(_: typedesc[MapArray]; a: Array): bool =
   ## True when `a` is a map array.
   a.kind == dtMap
 
-proc accepts*(_: typedesc[UnionArray], a: Array): bool =
+proc accepts*(_: typedesc[UnionArray]; a: Array): bool =
   ## True for dense or sparse unions.
   a.kind.isUnionKind
 
-proc accepts*[K: DictKey](_: typedesc[DictionaryArray[K]], a: Array): bool =
+proc accepts*[K: DictKey](_: typedesc[DictionaryArray[K]]; a: Array): bool =
   ## True when `a` is dictionary-encoded with keys of type `K`.
   a.isDictionary and a.kind == arrowKind(K)
 
-proc accepts*(_: typedesc[RunEndEncodedArray], a: Array): bool =
+proc accepts*(_: typedesc[RunEndEncodedArray]; a: Array): bool =
   ## True when `a` is run-end encoded.
   a.kind == dtRunEndEncoded
 
-proc to*(a: sink Array, T: typedesc): T =
+proc to*(a: sink Array; T: typedesc): T =
   ## Reinterprets `a` as wrapper `T` without copying; the data type must match.
   ##
   ## Raises `ValueError` when `T.accepts(a)` is false.
@@ -338,15 +339,15 @@ type ValueArray* = ListArray | StructArray | MapArray | UnionArray |
                    DictionaryArray | RunEndEncodedArray
   ## Wrappers whose elements are read and written as `Value`.
 
-proc `[]`*[A: TypedArray](a: A, i: BackwardsIndex): typeof(a[0]) =
+proc `[]`*[A: TypedArray](a: A; i: BackwardsIndex): typeof(a[0]) =
   ## Indexes from the end (`a[^1]` is the last element).
   a[a.base.len - int(i)]
 
-proc delete*[A: TypedArray](a: var A, i: int) =
+proc delete*[A: TypedArray](a: var A; i: int) =
   ## Removes element `i`; raises `IndexDefect` when out of range.
   delete(a.base, i)
 
-proc delete*[A: TypedArray](a: var A, s: Slice[int]) =
+proc delete*[A: TypedArray](a: var A; s: Slice[int]) =
   ## Removes the inclusive slice `s`; raises `IndexDefect` when out of bounds.
   delete(a.base, s)
 
@@ -357,37 +358,37 @@ proc pop*[A: TypedArray](a: var A): typeof(a[0]) =
   result = a[a.base.len - 1]
   deleteRange(a.base, a.base.len - 1, 1)
 
-proc `[]=`*[A: ValueArray](a: var A, i: int, v: Value) =
+proc `[]=`*[A: ValueArray](a: var A; i: int; v: Value) =
   ## Replaces element `i`; `i == len(a)` appends.
   if i == a.base.len:
     a.base.add(v)
   else:
     a.base[i] = v
 
-proc add*[A: ValueArray](a: var A, v: Value) =
+proc add*[A: ValueArray](a: var A; v: Value) =
   ## Appends one `Value`, coercing it to `a`'s type (`ValueError` if impossible).
   a.base.add(v)
 
-proc insert*[A: ValueArray](a: var A, v: Value, i: int) =
+proc insert*[A: ValueArray](a: var A; v: Value; i: int) =
   ## Inserts one `Value` at logical `i`.
   a.base.insert(v, i)
 
-proc setNull*[A: ValueArray](a: var A, i: int) =
+proc setNull*[A: ValueArray](a: var A; i: int) =
   ## Marks element `i` null.
   a[i] = nullValue()
 
-proc setLen*[A: ValueArray](a: var A, n: int, fill = nullValue()) =
+proc setLen*[A: ValueArray](a: var A; n: int; fill = nullValue()) =
   ## Resizes to `n`, growing with `fill` (null by default).
   a.base.setLen(n, fill)
 
 # --- visit ------------------------------------------------------------------
 
-template visitOne(a: Array, wrapper: typedesc, name, body: untyped) =
+template visitOne(a: Array; wrapper: typedesc; name, body: untyped) =
   block:
     let name {.cursor.} = cast[ptr wrapper](unsafeAddr a)[]
     body
 
-template visitDictionary(a: Array, name, body: untyped) =
+template visitDictionary(a: Array; name, body: untyped) =
   case a.kind
   of dtInt8:
     visitOne(a, DictionaryArray[int8], name, body)
@@ -408,7 +409,7 @@ template visitDictionary(a: Array, name, body: untyped) =
   else:
     raise newException(ValueError, "invalid dictionary index type")
 
-template visitImpl(a: Array, name, body: untyped) =
+template visitImpl(a: Array; name, body: untyped) =
   case a.kind
   of dtNull:
     visitOne(a, NullArray, name, body)
@@ -503,7 +504,7 @@ template visitImpl(a: Array, name, body: untyped) =
   of dtRunEndEncoded:
     visitOne(a, RunEndEncodedArray, name, body)
 
-template visit*(a: Array, name, body: untyped) =
+template visit*(a: Array; name, body: untyped) =
   ## Binds `name` to the typed wrapper matching `a`'s kind, without copying.
   ## `a` must be an lvalue.
   if a.isDictionary:

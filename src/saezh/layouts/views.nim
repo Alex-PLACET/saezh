@@ -93,7 +93,8 @@ proc readViewValue[V: string | seq[byte]](a: VarBinaryViewArray[V], i: int): V =
   else:
     result = newSeq[byte](s.len)
     if s.len > 0:
-      copyMem(addr result[0], unsafeAddr s[0], s.len)  # LCOV_EXCL_LINE inline short-string copy
+      copyMem(addr result[0], unsafeAddr s[0],
+          s.len) # LCOV_EXCL_LINE inline short-string copy
 
 proc `[]`*[V: string | seq[byte]](a: VarBinaryViewArray[V], i: int): Option[V] =
   ## Copies out element `i`; `none` for null.
@@ -103,7 +104,7 @@ proc `[]`*[V: string | seq[byte]](a: VarBinaryViewArray[V], i: int): Option[V] =
   if isNullAt(a.base, i):
     none(V)
   else:
-    some(readViewValue(a, i))  # LCOV_EXCL_LINE Option view element read
+    some(readViewValue(a, i)) # LCOV_EXCL_LINE Option view element read
 
 template bytesAt*[V: string | seq[byte]](a: VarBinaryViewArray[V],
                                          i: int): untyped =

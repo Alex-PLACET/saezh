@@ -33,7 +33,7 @@ proc writeBufferTable(p: ptr ArrayPrivate, bufs: var seq[Buffer]) =
     zeroMem(addr bufs[i], sizeof(Buffer))
   p.buffers = table
   p.nBuffers = n
-  p.ownsBuffers = true  # LCOV_EXCL_LINE writeBufferTable ownsBuffers flag
+  p.ownsBuffers = true # LCOV_EXCL_LINE writeBufferTable ownsBuffers flag
 
 proc exportedBufferPtr(b: Buffer, isValidity: bool): pointer =
   if isValidity and b.len == 0:
@@ -57,8 +57,8 @@ proc buildArrayNode(a: var Array, owning: bool): ptr ArrowArray =
   var bufCount = a.buffers.len
   # Views: append the synthesized sizes buffer.
   let isView = a.dtype.kind.isViewKind
-  var sizesBuf = newBuffer(0)   # owned case: moved into the private table
-  var sizesPtr: pointer = nil   # non-owning case: freed by the release callback
+  var sizesBuf = newBuffer(0) # owned case: moved into the private table
+  var sizesPtr: pointer = nil # non-owning case: freed by the release callback
   if isView:
     let nData = max(bufCount - viewFirstDataBuffer, 0)
     if owning:
@@ -151,7 +151,7 @@ proc releaseExportedArray(a: ptr ArrowArray) {.cdecl, gcsafe, raises: [].} =
 
 proc exportArrowArray*(a: sink Array): ArrowArray =
   ## Export one array node with saezh taking ownership of the buffer lifetime.
-  let node = buildArrayNode(a, owning = true)  # LCOV_EXCL_LINE exportArrowArray entry
+  let node = buildArrayNode(a, owning = true) # LCOV_EXCL_LINE exportArrowArray entry
   result = node[]
   # The caller owns the returned struct; only its referenced memory lives on.
   deallocShared(node)
@@ -164,7 +164,8 @@ proc exportArrowSchema*(a: Array): ArrowSchema =
   s.format = cast[cstring](allocShared0(max(fmt.len, 1) + 1))
   if fmt.len > 0:
     copyMem(s.format, unsafeAddr fmt[0], fmt.len)
-  s.name = cast[cstring](allocShared0(max(a.name.len, 1) + 1))  # LCOV_EXCL_LINE schema name allocation
+  s.name = cast[cstring](allocShared0(max(a.name.len, 1) +
+      1)) # LCOV_EXCL_LINE schema name allocation
   if a.name.len > 0:
     copyMem(s.name, unsafeAddr a.name[0], a.name.len)
   if a.metadata.len > 0:
@@ -224,7 +225,8 @@ proc releaseExportedSchema(s: ptr ArrowSchema) {.cdecl, gcsafe, raises: [].} =
     discard
   s.release = nil
 
-proc exportArrow*(a: sink Array): tuple[array: ArrowArray, schema: ArrowSchema] =
+proc exportArrow*(a: sink Array): tuple[array: ArrowArray,
+    schema: ArrowSchema] =
   ## Export `a` as an owning `ArrowArray` + `ArrowSchema` pair.
   ##
   ## Moves the array's buffers into the structs with no copy or allocation for
@@ -355,8 +357,9 @@ proc importArrayNode(arr: ptr ArrowArray, sch: ptr ArrowSchema,
       else:
         bufs.add importBuffer(offs, int(nEntries * w), owner, borrowed)
     elif size2 >= 0:
-      if arr.buffers[1] == nil and size2 > 0:  # LCOV_EXCL_LINE gcov folds the nil-payload check into the else arm
-        fail("nil required buffer")  # LCOV_EXCL_LINE gcov folds the nil-payload message into the else arm
+      if arr.buffers[1] == nil and size2 >
+          0: # LCOV_EXCL_LINE gcov folds the nil-payload check into the else arm
+        fail("nil required buffer") # LCOV_EXCL_LINE gcov folds the nil-payload message into the else arm
       if size2 == 0:
         bufs.add newBuffer(0)
       else:

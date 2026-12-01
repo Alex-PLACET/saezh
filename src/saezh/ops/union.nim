@@ -11,14 +11,15 @@ proc unionTypeIndex*(dt: DataType, tid: int8): int =
 proc unionChildIndex*(a: Array, i: int): int =
   ## Position (in `children`/`typeIds`) of the member selected by slot `i`.
   ## Raises `ValueError` when the stored type id is not declared.
-  unionTypeIndex(a.dtype, load[int8](a.buffers[0], a.offset + i))  # LCOV_EXCL_LINE gcov folds the type-id lookup into the caller
+  unionTypeIndex(a.dtype, load[int8](a.buffers[0], a.offset +
+      i)) # LCOV_EXCL_LINE gcov folds the type-id lookup into the caller
 
 proc unionIsNullAt*(a: Array, i: int): bool =
   ## Nullity of the member selected at `i` (dense unions follow their offset;
   ## sparse unions share the logical index). Raises `ValueError` on a bad type
   ## id or dense child offset.
   let idx = unionChildIndex(a, i)
-  var childOffset: int  # LCOV_EXCL_LINE declaration line of a branch-selected local
+  var childOffset: int # LCOV_EXCL_LINE declaration line of a branch-selected local
   if a.dtype.kind == dtDenseUnion:
     childOffset = int(load[int32](a.buffers[1], a.offset + i))
     if childOffset < 0 or childOffset >= a.children[idx].len:
@@ -82,7 +83,7 @@ proc unionFromValue*(tmpl: Array, typeId: int8, v: Value): Array =
   ## id is not declared.
   var idx = -1
   for i, id in tmpl.dtype.typeIds:
-    if id == typeId:  # LCOV_EXCL_LINE declared type-id lookup
+    if id == typeId: # LCOV_EXCL_LINE declared type-id lookup
       idx = i
       break
   if idx < 0:

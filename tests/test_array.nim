@@ -118,7 +118,8 @@ suite "type-erased Array API":
 
   ltest "newArrayFromBuffers validation":
     expect ValueError:
-      discard newArrayFromBuffers(dataType(dtInt32), 2, @[newBuffer(0), newBuffer(7)])
+      discard newArrayFromBuffers(dataType(dtInt32), 2, @[newBuffer(0),
+          newBuffer(7)])
     expect ValueError:
       discard newArrayFromBuffers(dataType(dtInt32), 2,
                                   @[newBuffer(0), newBuffer(4)])
@@ -128,7 +129,8 @@ suite "type-erased Array API":
     expect ValueError:
       discard newArrayFromBuffers(dataType(dtString), 1,
                                   @[newBuffer(0), newBuffer(8), newBuffer(0)],
-                                  dictionary = some(newPrimitiveArray[float32]([1.0'f32]).toArray))
+                                  dictionary = some(newPrimitiveArray[float32]([
+                                      1.0'f32]).toArray))
     # struct children must exist for a map
     expect ValueError:
       discard newArrayFromBuffers(dataType(dtMap), 1,

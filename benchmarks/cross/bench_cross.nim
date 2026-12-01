@@ -1,412 +1,427 @@
-## Read-only element-access benchmark for saezh.
-##
-## Mirrors benchmarks/cross/bench_arrow.cpp and bench_sparrow.cpp: the same
-## value/null spec, the same three read modes, and the same timing protocol
-## (reused from ../bench_common, not reimplemented).
-##
-## Modes:
-##   1 raw       -- the layout's raw accessor, no validity read where one exists
-##   2 checked   -- isNull(i) ? default : value(i)
-##   3 optional  -- the Option[T] / Value the public API returns
-##
-## Each timed body accumulates into a local and touches the volatile sink once,
-## after the loop. Calling `keep` per element would add a volatile
-## read-modify-write (~3 ns) that swamps the accessor being measured.
-##
-## Where saezh exposes no raw accessor (nested kinds return an allocated
-## `Value`), mode 1 is reported as `n/a` rather than reaching past the public
-## API. Those gaps are a finding, not a benchmark failure.
+## Read-only sweeps matching bench_arrow.cpp's data and payload consumers.
+## Owners and borrowed headers are resolved before timing. Optional mode
+## constructs Option values and consumes their payload, never just presence.
+## Run-end encoded sweeps are sequential; runIndex remains random access.
 
-import std/[options, os]
+import std/[options, os, typetraits]
 import saezh
 import ../bench_common
 
 const
   fixedBinaryWidth = 8
-    ## Bytes per fixed-size binary value, matching both C++ drivers.
   decimalScale = 2
-    ## Fractional digits of every decimal case.
   decimal32Precision = 9
   decimal64Precision = 18
   unscaledFactor = 100
-    ## Unscaled payload multiplier: `intValue(i) * 100` at scale 2 is `i.00`.
   byteModulus = 256
-    ## Fixed-size binary payloads repeat every 256 bytes.
   dictionaryLen = valueMask + 1
-    ## Dictionary entries, one per distinct `intValue`.
-
-const naLayouts = ["DecimalArray[int32]", "DecimalArray[int64]", "ListArray",
-                   "StructArray", "MapArray", "DictionaryArray[int32]",
-                   "RunEndEncodedArray", "UnionArray"]
-  ## Layouts with no public raw accessor: their `raw` mode is `n/a`.
-
-proc intValue(i: int): int64 = int64(i and valueMask)
-proc boolValue(i: int): bool = (i mod 2) == 0
-proc stringValue(i: int): string = "v" & $i
-
-proc toBits[T](v: T): int =
-  ## Cheap int64-shaped consumer for any element type.
-  when T is bool: int(v)
-  elif T is SomeInteger: int(v and valueMask)
-  else: int(v)
-
-proc caseName(layout, mode: string, density: int): string =
-  layout & " — " & mode & " [" & $density & "%]"
-
-proc naTable(layout, mode: string, density: int): string =
-  ## An all-`n/a` table for a (layout, mode) saezh cannot time through its
-  ## public API; the merger fills those cells with `n/a` for this column.
-  result = "\n### " & caseName(layout, mode, density) & "\n"
-  result.add "\n" & tableHeader & "\n"
-  for n in sizes():
-    result.add "| " & $n & " | n/a | n/a | n/a |\n"
 
 type
-  NaKey = tuple[layout, mode: string, density: int]
+  StructHeaders = tuple[rows: ValidityHeader, field: PrimitiveReadHeader[int32]]
+  UnionHeaders = tuple[rows: UnionReadHeader,
+                       first: PrimitiveReadHeader[int32],
+                       second: PrimitiveReadHeader[int64]]
 
-iterator naCases(): NaKey =
-  ## Every (layout, raw-mode, density) cell the merger expects as `n/a`.
-  for layout in naLayouts:
-    for density in densities:
-      yield (layout, "raw", density)
+proc intValue(i: int): int64 = int64(i and valueMask)
 
-template nullBits(a: typed) =
-  ## XOR the value bit for each valid slot into `acc`; the six nested layouts
-  ## share this body in their `optional` mode.
-  var acc = 0
-  for i in 0 ..< a.len:
-    acc = acc xor a[i].isNull.int
-  keep acc
+template toBits[T](v: T): int =
+  when T is distinct: int(distinctBase(T)(v))
+  else: int(v)
 
-# --- primitive --------------------------------------------------------------
+template lowByte(v: typed): int =
+  when v is Int128: int(v.limbs[0] and 0xff)
+  else: int(v and 0xff)
+
+proc primitiveSum[T: PrimitiveType](source: PrimitiveReadHeader[T],
+                                    mode: static[int]): int =
+  let h = source
+  when mode == 0:
+    when T is distinct:
+      type Base = distinctBase(T)
+    else:
+      type Base = T
+    when Base is SomeSignedInt and sizeof(Base) <= sizeof(int):
+      # XOR commutes with sign extension; widen once after the reduction.
+      var acc: Base
+      for i in 0 ..< h.length:
+        acc = acc xor Base(h.unsafeReadAt(i))
+      result = int(acc)
+    else:
+      for i in 0 ..< h.length:
+        result = result xor toBits(h.unsafeReadAt(i))
+  elif mode == 1:
+    for i in validIndices(h):
+      result = result xor toBits(h.unsafeReadAt(i))
+  else:
+    when T is bool:
+      var i = 0'u
+      for valid in bitmapValidity(h.validity.bits, h.validity.shift, h.length):
+        let v = if valid: some(h.unsafeReadAt(cast[int](i))) else: none(T)
+        result = result xor toBits(v.get(default(T)))
+        inc i
+    else:
+      for v in items(h):
+        result = result xor toBits(v.get(default(T)))
+
+proc binarySum[O: int32 | int64](source: VarBinaryReadHeader[O],
+                                mode: static[int]): int =
+  let h = source
+  when mode == 0:
+    for i in 0 ..< h.length:
+      result = result xor h.unsafeBytesLen(i)
+  elif mode == 1:
+    for i in validIndices(h):
+      result = result xor h.unsafeBytesLen(i)
+  else:
+    var i = 0'u
+    for valid in bitmapValidity(h.validity.bits, h.validity.shift, h.length):
+      let v = if valid: some(h.unsafeBytesLen(cast[int](i))) else: none(int)
+      result = result xor v.get(0)
+      inc i
+
+proc fixedBinarySum(source: FixedSizeBinaryReadHeader, mode: static[int]): int =
+  let h = source
+  when mode == 0:
+    for i in 0 ..< h.length:
+      result = result xor int(h.unsafeBytesAt(i)[0])
+  elif mode == 1:
+    for i in validIndices(h):
+      result = result xor int(h.unsafeBytesAt(i)[0])
+  else:
+    var i = 0'u
+    for valid in bitmapValidity(h.validity.bits, h.validity.shift, h.length):
+      let v = if valid: some(int(h.unsafeBytesAt(cast[int](i))[0])) else: none(int)
+      result = result xor v.get(0)
+      inc i
+
+proc decimalSum[T: int32 | int64 | Int128](source: PrimitiveReadHeader[T],
+                                          mode: static[int]): int =
+  let h = source
+  when mode == 0:
+    for i in 0 ..< h.length:
+      result = result xor lowByte(h.unsafeReadAt(i))
+  elif mode == 1:
+    for i in validIndices(h):
+      result = result xor lowByte(h.unsafeReadAt(i))
+  else:
+    var i = 0'u
+    for valid in bitmapValidity(h.validity.bits, h.validity.shift, h.length):
+      let v = if valid:
+                some(Decimal[T](value: h.unsafeReadAt(cast[int](i)), scale: decimalScale))
+              else: none(Decimal[T])
+      result = result xor lowByte(v.get(default(Decimal[T])).value)
+      inc i
+
+proc listSum(source: ListReadHeader[int32], mode: static[int]): int =
+  let h = source
+  when mode == 0:
+    for i in 0 ..< h.length:
+      result = result xor int(h.offsets[i + 1])
+  elif mode == 1:
+    for i in validIndices(h):
+      result = result xor int(h.offsets[i + 1])
+  else:
+    var i = 0'u
+    for valid in bitmapValidity(h.validity.bits, h.validity.shift, h.length):
+      let v = if valid: some(h.unsafeBounds(cast[int](i))) else: none(Slice[int])
+      result = result xor (v.get(0 ..< 0).b + 1)
+      inc i
+
+proc structSum(source: StructHeaders, mode: static[int]): int =
+  let h = source
+  when mode == 0:
+    result = primitiveSum(h.field, 0)
+  elif mode == 1:
+    for i in validIndices(h.rows.validity.bits, h.rows.validity.shift, h.rows.length):
+      result = result xor int(h.field.unsafeReadAt(i))
+  else:
+    var i = 0'u
+    for valid in bitmapValidity(h.rows.validity.bits, h.rows.validity.shift, h.rows.length):
+      let v = if valid: some(h.field.unsafeReadAt(cast[int](i))) else: none(int32)
+      result = result xor int(v.get(0'i32))
+      inc i
+
+proc dictionarySum(source: DictionaryReadHeader[int32], mode: static[int]): int =
+  let h = source
+  when mode == 0:
+    result = primitiveSum(h.keys, 0)
+  elif mode == 1:
+    for i in validIndices(h):
+      result = result xor int(h.keys.unsafeReadAt(i))
+  else:
+    var i = 0'u
+    for valid in bitmapValidity(h.keys.validity.bits, h.keys.validity.shift, h.keys.length):
+      var v = none(int32)
+      if valid:
+        let key = h.keys.unsafeReadAt(cast[int](i))
+        if h.dictValidity.bits == nil or getBit(h.dictValidity.bits,
+            cast[int](uint(h.dictValidity.shift) + uint(key))):
+          v = some(key)
+      result = result xor int(v.get(0'i32))
+      inc i
+
+proc runSum(h: RunEndReadHeader[int32], mode: static[int]): int =
+  when mode == 1:
+    for (i, run) in validRuns(h):
+      result = result xor run
+  elif mode == 0:
+    for (i, run) in runs(h):
+      result = result xor run
+  else:
+    for (i, v) in optionalRuns(h):
+      result = result xor v.get(0)
+
+template unionValue(h: UnionHeaders, i: int): int =
+  block:
+    let off = h.rows.unsafeValueOffset(i)
+    if h.rows.unsafeTypeId(i) == 0: int(h.first.unsafeReadAt(off))
+    else: int(h.second.unsafeReadAt(off))
+
+proc unionSum(h: UnionHeaders, mode: static[int]): int =
+  for i in 0 ..< h.rows.length:
+    when mode == 0:
+      result = result xor unionValue(h, i)
+    elif mode == 1:
+      if not h.rows.unsafeIsNull(i): result = result xor unionValue(h, i)
+    else:
+      let v = if h.rows.unsafeIsNull(i): none(int) else: some(unionValue(h, i))
+      result = result xor v.get(0)
+
+proc resolveStruct(a: StructArray): StructHeaders =
+  (a.readHeader, a.fieldHeader(0, int32))
+
+proc resolveUnion(a: UnionArray): UnionHeaders =
+  (a.readHeader, a.child(0).readHeader(int32), a.child(1).readHeader(int64))
+
+template readModes(layout: string, density: int, prepare, resolve: untyped,
+                   H: typedesc, sum: untyped) =
+  bench(layout & " — raw [" & $density & "%]", sizes(), prepare,
+        (proc(h: H) = keep sum(h, 0)), resolve)
+  bench(layout & " — checked [" & $density & "%]", sizes(), prepare,
+        (proc(h: H) = keep sum(h, 1)), resolve)
+  bench(layout & " — optional [" & $density & "%]", sizes(), prepare,
+        (proc(h: H) = keep sum(h, 2)), resolve)
 
 template primitiveCase(T: typedesc, layout: string) =
   block:
-    let vals = (block:
-      var v = newSeq[T](sizes()[^1])
-      for i in 0 ..< v.len:
-        when T is bool: v[i] = boolValue(i)
-        else: v[i] = T(intValue(i))
-      v)
-    for density in densities:
-      let validity = validityFor(vals.len, density)
+    for sourceDensity in densities:
+      let density = int(sourceDensity)
       let prep = proc(n: int): PrimitiveArray[T] =
-        newPrimitiveArray[T](vals[0 ..< n], validity[0 ..< n])
-      bench(caseName(layout, "raw", density), sizes(), prep,
-        proc(a: PrimitiveArray[T]) =
-          var acc = 0
-          for i in 0 ..< a.len:
-            acc = acc xor toBits(a.value(i))
-          keep acc)
-      bench(caseName(layout, "checked", density), sizes(), prep,
-        proc(a: PrimitiveArray[T]) =
-          var acc = 0
-          for i in 0 ..< a.len:
-            acc = acc xor toBits(if a.isNull(i): default(T) else: a.value(i))
-          keep acc)
-      bench(caseName(layout, "optional", density), sizes(), prep,
-        proc(a: PrimitiveArray[T]) =
-          var acc = 0
-          for i in 0 ..< a.len:
-            acc = acc xor a[i].isSome.int
-          keep acc)
+        var vals = newSeq[T](n)
+        let validity = validityFor(n, density)
+        for i in 0 ..< n:
+          if validity[i]:
+            when T is bool: vals[i] = (i mod 2) == 0
+            elif T is distinct: vals[i] = T(distinctBase(T)(intValue(i)))
+            else: vals[i] = T(intValue(i))
+        newPrimitiveArray[T](vals, validity)
+      let resolve = proc(a: PrimitiveArray[T]): PrimitiveReadHeader[T] = a.readHeader
+      readModes(layout, density, prep, resolve, PrimitiveReadHeader[T], primitiveSum)
 
-# --- variable-size binary ---------------------------------------------------
-
-template varBinaryCase(V: typedesc, layout: string) =
+template varBinaryCase(V: typedesc, O: typedesc, layout: string) =
   block:
-    let vals = (block:
-      var v = newSeq[V](sizes()[^1])
-      for i in 0 ..< v.len:
-        when V is string:
-          v[i] = stringValue(i)
-        else:
-          v[i] = cast[seq[byte]](stringValue(i))
-      v)
-    for density in densities:
-      let validity = validityFor(vals.len, density)
-      let prep = proc(n: int): VarBinaryArray[V, int32] =
-        newVarBinaryArray[V, int32](vals[0 ..< n], validity[0 ..< n])
-      bench(caseName(layout, "raw", density), sizes(), prep,
-        proc(a: VarBinaryArray[V, int32]) =
-          var acc = 0
-          for i in 0 ..< a.len:
-            acc = acc xor a.bytesAt(i).len
-          keep acc)
-      bench(caseName(layout, "checked", density), sizes(), prep,
-        proc(a: VarBinaryArray[V, int32]) =
-          var acc = 0
-          for i in 0 ..< a.len:
-            acc = acc xor (if a.isNull(i): 0 else: a.bytesAt(i).len)
-          keep acc)
-      bench(caseName(layout, "optional", density), sizes(), prep,
-        proc(a: VarBinaryArray[V, int32]) =
-          var acc = 0
-          for i in 0 ..< a.len:
-            acc = acc xor a[i].isSome.int
-          keep acc)
-
-# --- fixed-size binary ------------------------------------------------------
+    for sourceDensity in densities:
+      let density = int(sourceDensity)
+      let prep = proc(n: int): VarBinaryArray[V, O] =
+        var vals = newSeq[V](n)
+        for i in 0 ..< n:
+          when V is string: vals[i] = "v" & $i
+          else: vals[i] = cast[seq[byte]]("v" & $i)
+        newVarBinaryArray[V, O](vals, validityFor(n, density))
+      let resolve = proc(a: VarBinaryArray[V, O]): VarBinaryReadHeader[O] = a.readHeader
+      readModes(layout, density, prep, resolve, VarBinaryReadHeader[O], binarySum)
 
 proc fixedBinaryCase() =
-  let vals = (block:
-    var v = newSeq[seq[byte]](sizes()[^1])
-    for i in 0 ..< v.len:
-      var b = newSeq[byte](fixedBinaryWidth)
-      for j in 0 ..< fixedBinaryWidth:
-        b[j] = byte((i + j) mod byteModulus)
-      v[i] = b
-    v)
-  for density in densities:
-    let validity = validityFor(vals.len, density)
+  for sourceDensity in densities:
+    let density = int(sourceDensity)
     let prep = proc(n: int): FixedSizeBinaryArray =
-      newFixedSizeBinaryArray(vals[0 ..< n], fixedBinaryWidth,
-                              validity[0 ..< n])
-    bench(caseName("FixedSizeBinaryArray", "raw", density), sizes(), prep,
-      proc(a: FixedSizeBinaryArray) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor a.bytesAt(i).len
-        keep acc)
-    bench(caseName("FixedSizeBinaryArray", "checked", density), sizes(), prep,
-      proc(a: FixedSizeBinaryArray) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor (if a.isNull(i): 0 else: a.bytesAt(i).len)
-        keep acc)
-    bench(caseName("FixedSizeBinaryArray", "optional", density), sizes(), prep,
-      proc(a: FixedSizeBinaryArray) =
-        var acc = 0
-        for i in 0 ..< a.len:
-          acc = acc xor a[i].isSome.int
-        keep acc)
+      var vals = newSeq[seq[byte]](n)
+      let validity = validityFor(n, density)
+      for i in 0 ..< n:
+        vals[i] = newSeq[byte](fixedBinaryWidth)
+        if validity[i]:
+          for j in 0 ..< fixedBinaryWidth:
+            vals[i][j] = byte((i + j) mod byteModulus)
+      newFixedSizeBinaryArray(vals, fixedBinaryWidth, validity)
+    let resolve = proc(a: FixedSizeBinaryArray): FixedSizeBinaryReadHeader = a.readHeader
+    readModes("FixedSizeBinaryArray", density, prep, resolve,
+              FixedSizeBinaryReadHeader, fixedBinarySum)
 
-# --- decimal ----------------------------------------------------------------
-#
-# No public raw accessor: `rawValue` is private and `[]` returns
-# Option[Decimal[T]]. Mode 1 is n/a; modes 2 and 3 use the public Option.
-
-proc decimalCase() =
-  let maxN = sizes()[^1]
-  let raw64 = (block:
-    var v = newSeq[int64](maxN)
-    for i in 0 ..< v.len:
-      v[i] = intValue(i) * unscaledFactor
-    v)
-  let raw32 = (block:
-    var v = newSeq[int32](maxN)
-    for i in 0 ..< v.len:
-      v[i] = int32(intValue(i) * unscaledFactor)
-    v)
-  for density in densities:
-    let validity = validityFor(maxN, density)
-    template decimalBench(T: typedesc, raw: untyped, precision: int) =
-      block:
-        let prep = proc(n: int): DecimalArray[T] =
-          newDecimalArray[T](raw[0 ..< n], precision, decimalScale,
-                             validity[0 ..< n])
-        bench(caseName("DecimalArray[" & $T & "]", "checked", density), sizes(),
-          prep,
-          proc(a: DecimalArray[T]) =
-            var acc = 0
-            for i in 0 ..< a.len:
-              acc = acc xor a[i].isSome.int
-            keep acc)
-        bench(caseName("DecimalArray[" & $T & "]", "optional", density), sizes(),
-          prep,
-          proc(a: DecimalArray[T]) =
-            var acc = 0
-            for i in 0 ..< a.len:
-              acc = acc xor a[i].isSome.int
-            keep acc)
-    decimalBench(int32, raw32, decimal32Precision)
-    decimalBench(int64, raw64, decimal64Precision)
-
-# --- nested layouts ---------------------------------------------------------
-#
-# Every nested accessor returns an owned `Value` (allocating), so mode 1 is
-# reported n/a. Modes 2 and 3 both go through the public `[]`.
+template decimalCase(T: typedesc, precision: int, layout: string) =
+  block:
+    for sourceDensity in densities:
+      let density = int(sourceDensity)
+      let prep = proc(n: int): DecimalArray[T] =
+        var vals = newSeq[T](n)
+        let validity = validityFor(n, density)
+        for i in 0 ..< n:
+          if validity[i]:
+            when T is Int128: vals[i] = toInt128(intValue(i) * unscaledFactor)
+            else: vals[i] = T(intValue(i) * unscaledFactor)
+        newDecimalArray[T](vals, precision, decimalScale, validity)
+      let resolve = proc(a: DecimalArray[T]): PrimitiveReadHeader[T] = a.readHeader
+      readModes(layout, density, prep, resolve, PrimitiveReadHeader[T], decimalSum)
 
 proc nestedCases() =
-  let maxN = sizes()[^1]
-  let intVals = (block:
-    var v = newSeq[int32](maxN * 2)
-    for i in 0 ..< v.len:
-      v[i] = int32(intValue(i))
-    v)
-  let listOffsets = (block:
-    var o = newSeq[int](maxN + 1)
-    for i in 0 .. maxN: o[i] = i * 2
-    o)
-  let mapOffsets = (block:
-    var o = newSeq[int](maxN + 1)
-    for i in 0 .. maxN: o[i] = i
-    o)
-  let dictVals = (block:
-    var d = newSeq[int32](dictionaryLen)
-    for i in 0 ..< dictionaryLen: d[i] = int32(i)
-    d)
-  let runEnds = (block:
-    var e = newSeq[int32](maxN)
-    for i in 0 ..< maxN: e[i] = int32(i + 1)
-    e)
-  let typeIds = (block:
-    var t = newSeq[int8](maxN)
-    for i in 0 ..< maxN: t[i] = int8(i mod 2)
-    t)
-
-  for density in densities:
-    let validityAll = validityFor(maxN, density)
-
-    # ListArray
+  for sourceDensity in densities:
+    let density = int(sourceDensity)
     block:
       let prep = proc(n: int): ListArray =
-        newListArray(newPrimitiveArray[int32](intVals[0 ..< n * 2],
-                                              validityFor(n * 2, 0)).toArray,
-                     listOffsets[0 .. n], validityAll[0 ..< n])
-      bench(caseName("ListArray", "checked", density), sizes(), prep,
-        proc(a: ListArray) =
-          var acc = 0
-          for i in 0 ..< a.len:
-            acc = acc xor (if a.isNull(i): 0 else: a[i].listVal.len)
-          keep acc)
-      bench(caseName("ListArray", "optional", density), sizes(), prep,
-        proc(a: ListArray) =
-          nullBits(a))
-
-    # StructArray
+        var child: seq[int32]
+        var offsets = newSeq[int](n + 1)
+        let validity = validityFor(n, density)
+        for i in 0 ..< n:
+          if validity[i]:
+            child.add int32(intValue(i))
+            child.add int32(intValue(i) + 1)
+          offsets[i + 1] = child.len
+        newListArray(newPrimitiveArray[int32](child).toArray, offsets, validity)
+      let resolve = proc(a: ListArray): ListReadHeader[int32] = a.readHeader(int32)
+      readModes("ListArray", density, prep, resolve, ListReadHeader[int32], listSum)
     block:
       let prep = proc(n: int): StructArray =
-        newStructArray(@[newPrimitiveArray[int32](intVals[0 ..< n],
-                                                  validityFor(n, 0)).toArray],
-                       validityAll[0 ..< n])
-      bench(caseName("StructArray", "checked", density), sizes(), prep,
-        proc(a: StructArray) =
-          var acc = 0
-          for i in 0 ..< a.len:
-            acc = acc xor (if a.isNull(i): 0 else: a[i].fieldVals.len)
-          keep acc)
-      bench(caseName("StructArray", "optional", density), sizes(), prep,
-        proc(a: StructArray) =
-          nullBits(a))
-
-    # MapArray
+        var vals = newSeq[int32](n)
+        for i in 0 ..< n: vals[i] = int32(intValue(i))
+        newStructArray(@[newPrimitiveArray[int32](vals).toArray], validityFor(n, density))
+      readModes("StructArray", density, prep, resolveStruct, StructHeaders, structSum)
     block:
       let prep = proc(n: int): MapArray =
-        newMapArray(newPrimitiveArray[int32](intVals[0 ..< n],
-                                             validityFor(n, 0)).toArray,
-                    newPrimitiveArray[int32](intVals[0 ..< n],
-                                             validityFor(n, 0)).toArray,
-                    mapOffsets[0 .. n], validityAll[0 ..< n])
-      bench(caseName("MapArray", "checked", density), sizes(), prep,
-        proc(a: MapArray) =
-          var acc = 0
-          for i in 0 ..< a.len:
-            acc = acc xor (if a.isNull(i): 0 else: a[i].mapKeys.len)
-          keep acc)
-      bench(caseName("MapArray", "optional", density), sizes(), prep,
-        proc(a: MapArray) =
-          nullBits(a))
-
-    # DictionaryArray
+        var keys, items: seq[int32]
+        var offsets = newSeq[int](n + 1)
+        let validity = validityFor(n, density)
+        for i in 0 ..< n:
+          if validity[i]:
+            keys.add int32(intValue(i))
+            items.add int32(intValue(i) + 1)
+          offsets[i + 1] = keys.len
+        newMapArray(newPrimitiveArray[int32](keys).toArray,
+                    newPrimitiveArray[int32](items).toArray, offsets, validity)
+      let resolve = proc(a: MapArray): ListReadHeader[int32] = a.readHeader
+      readModes("MapArray", density, prep, resolve, ListReadHeader[int32], listSum)
     block:
       let prep = proc(n: int): DictionaryArray[int32] =
-        newDictionaryArray[int32](intVals[0 ..< n],
-                                  newPrimitiveArray[int32](dictVals).toArray,
-                                  validityAll[0 ..< n])
-      bench(caseName("DictionaryArray[int32]", "checked", density), sizes(), prep,
-        proc(a: DictionaryArray[int32]) =
-          var acc = 0
-          for i in 0 ..< a.len:
-            acc = acc xor (if a.isNull(i): 0 else: a[i].intVal)
-          keep acc)
-      bench(caseName("DictionaryArray[int32]", "optional", density), sizes(), prep,
-        proc(a: DictionaryArray[int32]) =
-          nullBits(a))
-
-    # RunEndEncodedArray: one run per element, matching the C++ drivers.
-    let reeValues = (block:
-      var v = newSeq[Option[int32]](maxN)
-      for i in 0 ..< maxN:
-        v[i] = if isNullAt(i, density): none(int32)
-               else: some(int32(intValue(i)))
-      v)
+        var keys = newSeq[int32](n)
+        var values = newSeq[int32](dictionaryLen)
+        let validity = validityFor(n, density)
+        for i in 0 ..< n:
+          if validity[i]: keys[i] = int32(intValue(i))
+        for i in 0 ..< values.len: values[i] = int32(i)
+        newDictionaryArray[int32](keys, newPrimitiveArray[int32](values).toArray, validity)
+      let resolve = proc(a: DictionaryArray[int32]): DictionaryReadHeader[int32] = a.readHeader
+      readModes("DictionaryArray", density, prep, resolve,
+                DictionaryReadHeader[int32], dictionarySum)
     block:
       let prep = proc(n: int): RunEndEncodedArray =
-        newRunEndEncodedArray(
-          newPrimitiveArray[int32](runEnds[0 ..< n]).toArray,
-          newPrimitiveArray[int32](reeValues[0 ..< n]).toArray,
-          n, nullable = true)
-      bench(caseName("RunEndEncodedArray", "checked", density), sizes(), prep,
-        proc(a: RunEndEncodedArray) =
-          var acc = 0
-          for i in 0 ..< a.len:
-            acc = acc xor (if a.isNull(i): 0 else: a[i].intVal)
-          keep acc)
-      bench(caseName("RunEndEncodedArray", "optional", density), sizes(), prep,
-        proc(a: RunEndEncodedArray) =
-          nullBits(a))
-
-    # UnionArray (sparse)
+        var ends = newSeq[int32](n)
+        var vals = newSeq[int32](n)
+        let validity = validityFor(n, density)
+        for i in 0 ..< n:
+          ends[i] = int32(i + 1)
+          if validity[i]: vals[i] = int32(intValue(i))
+        newRunEndEncodedArray(newPrimitiveArray[int32](ends).toArray,
+          newPrimitiveArray[int32](vals, validity).toArray, n, nullable = true)
+      let resolve = proc(a: RunEndEncodedArray): RunEndReadHeader[int32] = a.readHeader(int32)
+      readModes("RunEndEncodedArray", density, prep, resolve, RunEndReadHeader[int32], runSum)
     block:
       let prep = proc(n: int): UnionArray =
-        newSparseUnionArray(
-          @[newPrimitiveArray[int32](intVals[0 ..< n], validityFor(n, 0)).toArray,
-            newPrimitiveArray[int32](intVals[0 ..< n], validityFor(n, 0)).toArray],
-          typeIds[0 ..< n])
-      bench(caseName("UnionArray", "checked", density), sizes(), prep,
-        proc(a: UnionArray) =
-          var acc = 0
-          for i in 0 ..< a.len:
-            acc = acc xor (if a.isNull(i): 0 else: a.typeId(i).int)
-          keep acc)
-      bench(caseName("UnionArray", "optional", density), sizes(), prep,
-        proc(a: UnionArray) =
-          nullBits(a))
+        var first = newSeq[int32](n)
+        var second = newSeq[int64](n)
+        var ids = newSeq[int8](n)
+        let validity = validityFor(n, density)
+        for i in 0 ..< n:
+          ids[i] = int8(i mod 2)
+          if validity[i]:
+            first[i] = int32(intValue(i))
+            second[i] = intValue(i)
+        newSparseUnionArray(@[newPrimitiveArray[int32](first, validity).toArray,
+          newPrimitiveArray[int64](second, validity).toArray], ids, nullable = true)
+      readModes("SparseUnionArray", density, prep, resolveUnion, UnionHeaders, unionSum)
+    block:
+      let prep = proc(n: int): UnionArray =
+        var first = newSeq[int32]((n + 1) div 2)
+        var second = newSeq[int64](n div 2)
+        var validFirst = newSeq[bool](first.len)
+        var validSecond = newSeq[bool](second.len)
+        var ids = newSeq[int8](n)
+        var offsets = newSeq[int32](n)
+        for i in 0 ..< n:
+          ids[i] = int8(i mod 2)
+          offsets[i] = int32(i div 2)
+          let valid = not isNullAt(i, density)
+          if ids[i] == 0:
+            validFirst[i div 2] = valid
+            if valid: first[i div 2] = int32(intValue(i))
+          else:
+            validSecond[i div 2] = valid
+            if valid: second[i div 2] = intValue(i)
+        newDenseUnionArray(@[newPrimitiveArray[int32](first, validFirst).toArray,
+          newPrimitiveArray[int64](second, validSecond).toArray], ids, offsets, nullable = true)
+      readModes("DenseUnionArray", density, prep, resolveUnion, UnionHeaders, unionSum)
 
 proc verifyMode3() =
-  ## 16 elements at 50 % density: exactly 8 must be null. Prints one line per
-  ## element so all three drivers can be diffed byte-for-byte.
-  const
-    kN = 16
-    kDensity = 50
-  let vals = (block:
-    var v = newSeq[int32](kN)
-    for i in 0 ..< v.len: v[i] = int32(intValue(i))
-    v)
-  let a = newPrimitiveArray[int32](vals, validityFor(kN, kDensity))
+  const n = 16
+  const density = 50
+  var vals = newSeq[int32](n)
+  for i in 0 ..< n: vals[i] = int32(intValue(i))
+  let a = newPrimitiveArray[int32](vals, validityFor(n, density))
   var nulls = 0
-  for i in 0 ..< kN:
-    if a[i].isNone:
+  for i in 0 ..< n:
+    let v = if a.isNull(i): none(int32) else: some(a.value(i))
+    if v.isNone:
       inc nulls
       echo "null"
     else:
-      echo a[i].get
+      echo v.get
   stderr.writeLine "nulls=" & $nulls
-  quit(if nulls == kN * kDensity div densityModulus: 0 else: 1)
+  quit(if nulls == n * density div densityModulus: 0 else: 1)
+
+proc verifyReductions() =
+  # Narrow accumulators must preserve sign extension, including empty inputs.
+  for values in [@[low(int32)], @[-1'i32, 7'i32, low(int32)],
+                 newSeq[int32](0)]:
+    var expected = 0
+    for value in values:
+      expected = expected xor int(value)
+    let a = newPrimitiveArray(values)
+    doAssert primitiveSum(a.readHeader, 0) == expected
+    var dates = newSeq[DateDays](values.len)
+    for i, value in values:
+      dates[i] = DateDays(value)
+    let d = newPrimitiveArray(dates)
+    doAssert primitiveSum(d.readHeader, 0) == expected
+  for length in 0 .. 9:
+    var values = newSeq[bool](length)
+    var valid = newSeq[bool](length)
+    var expected, nullableExpected: int
+    for i in 0 ..< length:
+      values[i] = (i mod 3) == 0
+      valid[i] = (i mod 4) != 2
+      expected = expected xor int(values[i])
+      if valid[i]:
+        nullableExpected = nullableExpected xor int(values[i])
+    let a = newPrimitiveArray(values)
+    let b = newPrimitiveArray(values, valid)
+    doAssert primitiveSum(a.readHeader, 2) == expected
+    doAssert primitiveSum(b.readHeader, 2) == nullableExpected
 
 proc main() =
-  var naOnly = false
   for p in commandLineParams():
-    if p == "--verify":
-      verifyMode3()
-    if p == "--na-only":
-      naOnly = true
-  # run_all.sh emits the n/a tables once, from their own pass, so the per-group
-  # runs do not repeat them.
-  if naOnly:
-    for (layout, mode, density) in naCases():
-      echo naTable(layout, mode, density)
-    return
-
+    if p == "--verify": verifyMode3()
+    if p == "--verify-cases": verifyReductions()
   setup("Cross-implementation read-only comparison (saezh)")
-  primitiveCase(int32, "PrimitiveArray[int32]")
-  primitiveCase(int64, "PrimitiveArray[int64]")
-  primitiveCase(float64, "PrimitiveArray[float64]")
-  primitiveCase(bool, "PrimitiveArray[bool]")
-  varBinaryCase(string, "VarBinaryArray[string]")
+  primitiveCase(int32, "Int32Array")
+  primitiveCase(int64, "Int64Array")
+  primitiveCase(float64, "Float64Array")
+  primitiveCase(bool, "BooleanArray")
+  primitiveCase(DateDays, "Date32Array")
+  primitiveCase(TimestampMicroseconds, "TimestampArray")
+  varBinaryCase(string, int32, "StringArray")
+  varBinaryCase(string, int64, "LargeStringArray")
+  varBinaryCase(seq[byte], int32, "BinaryArray")
   fixedBinaryCase()
-  decimalCase()
+  decimalCase(int32, decimal32Precision, "Decimal32Array")
+  decimalCase(int64, decimal64Precision, "Decimal64Array")
+  decimalCase(Int128, decimal64Precision, "Decimal128Array")
   nestedCases()
   finish()
 

@@ -1,8 +1,8 @@
 ## `VarBinaryArray[V, O]`: string / binary with 32- or 64-bit offsets.
 
 proc newVarBinaryArray*[V: string | seq[byte]; O: int32 | int64](
-    offsets: sink Buffer, data: sink Buffer, length: int,
-    validity: sink Buffer = Buffer(), nullable = true, name = "",
+    offsets: sink Buffer; data: sink Buffer; length: int;
+    validity: sink Buffer = Buffer(); nullable = true; name = "";
     metadata: openArray[(string, string)] = []): VarBinaryArray[V, O] =
   ## Adopts existing offset and data buffers without copying; `offsets` must
   ## have `length + 1` entries pointing into `data`.
@@ -11,7 +11,7 @@ proc newVarBinaryArray*[V: string | seq[byte]; O: int32 | int64](
   result = withSchema(result, name, metadata, nullable)
 
 proc buildVarBinary[V: string | seq[byte]; O: int32 | int64](
-    values: openArray[Option[V]], nullable: bool, name: string,
+    values: openArray[Option[V]]; nullable: bool; name: string;
     metadata: openArray[(string, string)]): VarBinaryArray[V, O] =
   let k = varBinaryKind(V, O)
   let wide = O is int64
@@ -41,8 +41,8 @@ proc buildVarBinary[V: string | seq[byte]; O: int32 | int64](
   result = withSchema(result, name, metadata, nullable)
 
 proc newVarBinaryArray*[V: string | seq[byte]; O: int32 | int64](
-    values: openArray[V], validity: openArray[bool] = [], nullable = true,
-    name = "", metadata: openArray[(string, string)] = []): VarBinaryArray[V, O] =
+    values: openArray[V]; validity: openArray[bool] = []; nullable = true;
+    name = ""; metadata: openArray[(string, string)] = []): VarBinaryArray[V, O] =
   ## Builds from raw values; `validity[i] = false` marks a null.
   ##
   ## An empty `validity` means all valid; a length mismatch or a 32-bit offset
@@ -52,56 +52,56 @@ proc newVarBinaryArray*[V: string | seq[byte]; O: int32 | int64](
                                 metadata)
 
 proc newVarBinaryArray*[V: string | seq[byte]; O: int32 | int64](
-    values: openArray[Option[V]], nullable = true, name = "",
+    values: openArray[Option[V]]; nullable = true; name = "";
     metadata: openArray[(string, string)] = []): VarBinaryArray[V, O] =
   ## Builds from optional values; `none(V)` becomes a null slot.
   result = buildVarBinary[V, O](values, nullable, name, metadata)
 
-proc newStringArray*(values: openArray[string], validity: openArray[bool] = [],
-                     nullable = true, name = "",
+proc newStringArray*(values: openArray[string]; validity: openArray[bool] = [];
+                     nullable = true; name = "";
                      metadata: openArray[(string, string)] = []): StringArray =
   ## Builds a 32-bit-offset UTF-8 string array (`dtString`).
   newVarBinaryArray[string, int32](values, validity, nullable, name, metadata)
-proc newStringArray*(values: openArray[Option[string]], nullable = true,
-                     name = "",
+proc newStringArray*(values: openArray[Option[string]]; nullable = true;
+                     name = "";
                      metadata: openArray[(string, string)] = []): StringArray =
   ## Builds a 32-bit-offset string array from optional values.
   newVarBinaryArray[string, int32](values, nullable, name, metadata)
-proc newLargeStringArray*(values: openArray[string],
-                          validity: openArray[bool] = [], nullable = true,
-                          name = "",
+proc newLargeStringArray*(values: openArray[string];
+                          validity: openArray[bool] = []; nullable = true;
+                          name = "";
                           metadata: openArray[(string, string)] = []): LargeStringArray =
   ## Builds a 64-bit-offset string array (`dtLargeString`).
   newVarBinaryArray[string, int64](values, validity, nullable, name, metadata)
-proc newLargeStringArray*(values: openArray[Option[string]], nullable = true,
-                          name = "",
+proc newLargeStringArray*(values: openArray[Option[string]]; nullable = true;
+                          name = "";
                           metadata: openArray[(string, string)] = []): LargeStringArray =
   ## Builds a 64-bit-offset string array from optional values.
   newVarBinaryArray[string, int64](values, nullable, name, metadata)
-proc newBinaryArray*(values: openArray[seq[byte]], validity: openArray[bool] = [],
-                     nullable = true, name = "",
+proc newBinaryArray*(values: openArray[seq[byte]]; validity: openArray[bool] = [];
+                     nullable = true; name = "";
                      metadata: openArray[(string, string)] = []): BinaryArray =
   ## Builds a 32-bit-offset binary array (`dtBinary`).
   newVarBinaryArray[seq[byte], int32](values, validity, nullable, name, metadata)
-proc newBinaryArray*(values: openArray[Option[seq[byte]]], nullable = true,
-                     name = "",
+proc newBinaryArray*(values: openArray[Option[seq[byte]]]; nullable = true;
+                     name = "";
                      metadata: openArray[(string, string)] = []): BinaryArray =
   ## Builds a 32-bit-offset binary array from optional values.
   newVarBinaryArray[seq[byte], int32](values, nullable, name, metadata)
-proc newLargeBinaryArray*(values: openArray[seq[byte]],
-                          validity: openArray[bool] = [], nullable = true,
-                          name = "",
+proc newLargeBinaryArray*(values: openArray[seq[byte]];
+                          validity: openArray[bool] = []; nullable = true;
+                          name = "";
                           metadata: openArray[(string, string)] = []): LargeBinaryArray =
   ## Builds a 64-bit-offset binary array (`dtLargeBinary`).
   newVarBinaryArray[seq[byte], int64](values, validity, nullable, name, metadata)
-proc newLargeBinaryArray*(values: openArray[Option[seq[byte]]], nullable = true,
-                          name = "",
+proc newLargeBinaryArray*(values: openArray[Option[seq[byte]]]; nullable = true;
+                          name = "";
                           metadata: openArray[(string, string)] = []): LargeBinaryArray =
   ## Builds a 64-bit-offset binary array from optional values.
   newVarBinaryArray[seq[byte], int64](values, nullable, name, metadata)
 
 proc readValue[V: string | seq[byte]; O: int32 | int64](
-    a: VarBinaryArray[V, O], i: int): V =
+    a: VarBinaryArray[V, O]; i: int): V =
   let physical = a.base.offset + i
   let lo = readOffset(a.base, physical)
   let hi = readOffset(a.base, physical + 1)
@@ -117,7 +117,7 @@ proc readValue[V: string | seq[byte]; O: int32 | int64](
               int(hi - lo))
 
 proc `[]`*[V: string | seq[byte]; O: int32 | int64](
-    a: VarBinaryArray[V, O], i: int): Option[V] =
+    a: VarBinaryArray[V, O]; i: int): Option[V] =
   ## Copies out element `i`; `none` for null.
   ##
   ## Raises `IndexDefect` when out of range.
@@ -127,8 +127,92 @@ proc `[]`*[V: string | seq[byte]; O: int32 | int64](
   else:
     some(readValue(a, i))
 
+{.push overflowChecks: off.}
+  # Header arithmetic stays plain: offsets are validated at construction
+  # and stored arithmetic on them must not cost a per-element `jo`.
+
+# --- read header ------------------------------------------------------------
+
+type VarBinaryReadHeader*[O: int32 | int64] = object
+  ## Zero-copy snapshot of a string/binary array: offset entry of logical
+  ## element 0, the data buffer and the validity bits. Valid while `a` is
+  ## unmodified.
+  offsets*: ptr UncheckedArray[O]
+  data*: pointer
+  length*: int
+  validity*: ValidityBits
+
+template readHeader*[V: string | seq[byte]; O: int32 | int64](
+    a: VarBinaryArray[V, O]): VarBinaryReadHeader[O] =
+  ## Header for repeated `bytesAt` / `isNull`; hoist it out of hot loops.
+  block:
+    var h: VarBinaryReadHeader[O]
+    h.length = a.base.len
+    h.offsets = cast[ptr UncheckedArray[O]](
+      offsetPtr(a.base.buffers[1].dataPtr, a.base.offset * sizeof(O)))
+    h.data = a.base.buffers[2].dataPtr
+    h.validity = validityBitsAt(a.base, 0)
+    h
+
+template unsafeIsNull*[O: int32 | int64](h: VarBinaryReadHeader[O];
+                                        i: int): bool =
+  ## Unchecked twin of `isNull`: no bounds check; `i` must be in
+  ## `0 ..< h.length`.
+  isNullBit(h.validity, i)
+
+template isNull*[O: int32 | int64](h: VarBinaryReadHeader[O]; i: int): bool =
+  ## True when element `i` is null; `IndexDefect` when out of range.
+  block:
+    let index = i
+    checkHeaderIndex(index, h.length)
+    unsafeIsNull(h, index)
+
+template unsafeBytesLen*[O: int32 | int64](h: VarBinaryReadHeader[O];
+                                          i: int): int =
+  ## Unchecked byte length of element `i`: `unsafeBytesAt(i).len` without
+  ## materializing the `openArray`, which keeps the loop vectorizable.
+  #
+  # Subtract in the offset width, then widen: widening first makes GCC emit a
+  # 4-lane sign-extend chain (0.22 ns/element); subtracting in `O` keeps it a
+  # single 16-byte vector op (0.11 ns/element). Unsigned difference first, so
+  # valid nonnegative lengths beyond 4 GiB survive on 64-bit offsets; the
+  # bitcast is exact because the difference fits `int`.
+  when O is int32:
+    int(cast[uint32](h.offsets[i + 1]) - cast[uint32](h.offsets[i]))
+  else:
+    headerOffsetSpan(h.offsets[i], h.offsets[i + 1])
+
+iterator validIndices*[O: int32 | int64](h: VarBinaryReadHeader[O]): int =
+  ## Valid element indices; skips nulls a validity byte at a time.
+  for i in validIndices(h.validity.bits, h.validity.shift, h.length):
+    yield i
+
+template bytesLen*[O: int32 | int64](h: VarBinaryReadHeader[O]; i: int): int =
+  ## Byte length of element `i`; `IndexDefect` when out of range.
+  block:
+    let index = i
+    checkHeaderIndex(index, h.length)
+    unsafeBytesLen(h, index)
+
+template unsafeBytesAt*[O: int32 | int64](h: VarBinaryReadHeader[O];
+                                         i: int): untyped =
+  ## Unchecked twin of `bytesAt`: no bounds check; `i` must be in
+  ## `0 ..< h.length`.
+  block:
+    let lo = int(h.offsets[i])
+    let hi = int(h.offsets[i + 1])
+    cast[ptr UncheckedArray[byte]](h.data).toOpenArray(lo, hi - 1)
+
+template bytesAt*[O: int32 | int64](h: VarBinaryReadHeader[O];
+    i: int): untyped =
+  ## Zero-copy bytes of element `i` (empty values yield an empty openArray).
+  block:
+    let index = i
+    checkHeaderIndex(index, h.length)
+    unsafeBytesAt(h, index)
+
 template bytesAt*[V: string | seq[byte]; O: int32 | int64](
-    a: VarBinaryArray[V, O], i: int): untyped =
+    a: VarBinaryArray[V, O]; i: int): untyped =
   ## Zero-copy `openArray[byte]` view of element `i`'s payload.
   ##
   ## Valid only while the array's data buffer is alive and unmodified.
@@ -175,7 +259,7 @@ proc zeroNullValues*[V: string | seq[byte]; O: int32 | int64](
   a.base.buffers[2] = data
 
 proc `[]=`*[V: string | seq[byte]; O: int32 | int64](
-    a: var VarBinaryArray[V, O], i: int, v: Option[V]) =
+    a: var VarBinaryArray[V, O]; i: int; v: Option[V]) =
   ## Replaces element `i`; raises `IndexDefect` when out of range.
   checkIndex(a.base, i)
   var tmp = buildVarBinary[V, O]([v], nullable = false, name = "", metadata = [])
@@ -183,17 +267,17 @@ proc `[]=`*[V: string | seq[byte]; O: int32 | int64](
   insertRange(a.base, i, tmp.base, 0, 1)
 
 proc `[]=`*[V: string | seq[byte]; O: int32 | int64](
-    a: var VarBinaryArray[V, O], i: int, v: V) =
+    a: var VarBinaryArray[V, O]; i: int; v: V) =
   ## Replaces element `i` with a non-null value.
   a[i] = some(v)
 
 proc setNull*[V: string | seq[byte]; O: int32 | int64](
-    a: var VarBinaryArray[V, O], i: int) =
+    a: var VarBinaryArray[V, O]; i: int) =
   ## Marks element `i` null.
   a[i] = none(V)
 
 proc appendVarBinary[V: string | seq[byte]; O: int32 | int64](
-    a: var VarBinaryArray[V, O], v: Option[V]) =
+    a: var VarBinaryArray[V, O]; v: Option[V]) =
   ## Appends one slot in place: payload bytes, next offset, validity bit.
   ## `add` uses this so a single append does not build a temp array.
   let wide = O is int64
@@ -221,17 +305,17 @@ proc appendVarBinary[V: string | seq[byte]; O: int32 | int64](
   inc a.base.length
 
 proc add*[V: string | seq[byte]; O: int32 | int64](
-    a: var VarBinaryArray[V, O], v: Option[V]) =
+    a: var VarBinaryArray[V, O]; v: Option[V]) =
   ## Appends one optional value (`none` appends a null).
   a.appendVarBinary(v)
 
 proc add*[V: string | seq[byte]; O: int32 | int64](
-    a: var VarBinaryArray[V, O], v: V) =
+    a: var VarBinaryArray[V, O]; v: V) =
   ## Appends one non-null value.
   a.add(some(v))
 
 proc add*[V: string | seq[byte]; O: int32 | int64](
-    a: var VarBinaryArray[V, O], vals: openArray[Option[V]]) =
+    a: var VarBinaryArray[V, O]; vals: openArray[Option[V]]) =
   ## Appends several optional values; empty input is a no-op.
   if vals.len == 0:
     return
@@ -239,23 +323,23 @@ proc add*[V: string | seq[byte]; O: int32 | int64](
   insertRange(a.base, a.base.len, tmp.base, 0, vals.len)
 
 proc add*[V: string | seq[byte]; O: int32 | int64](
-    a: var VarBinaryArray[V, O], vals: openArray[V]) =
+    a: var VarBinaryArray[V, O]; vals: openArray[V]) =
   ## Appends several non-null values.
   a.add(asOptions(vals))
 
 proc insert*[V: string | seq[byte]; O: int32 | int64](
-    a: var VarBinaryArray[V, O], v: Option[V], i: int) =
+    a: var VarBinaryArray[V, O]; v: Option[V]; i: int) =
   ## Inserts one optional value before index `i`.
   var tmp = buildVarBinary[V, O]([v], nullable = false, name = "", metadata = [])
   insertRange(a.base, i, tmp.base, 0, 1)
 
 proc insert*[V: string | seq[byte]; O: int32 | int64](
-    a: var VarBinaryArray[V, O], v: V, i: int) =
+    a: var VarBinaryArray[V, O]; v: V; i: int) =
   ## Inserts one non-null value before index `i`.
   a.insert(some(v), i)
 
 proc insert*[V: string | seq[byte]; O: int32 | int64](
-    a: var VarBinaryArray[V, O], vals: openArray[Option[V]], i: int) =
+    a: var VarBinaryArray[V, O]; vals: openArray[Option[V]]; i: int) =
   ## Inserts several optional values before index `i`; empty input is a no-op.
   if vals.len == 0:
     return
@@ -263,15 +347,15 @@ proc insert*[V: string | seq[byte]; O: int32 | int64](
   insertRange(a.base, i, tmp.base, 0, vals.len)
 
 proc insert*[V: string | seq[byte]; O: int32 | int64](
-    a: var VarBinaryArray[V, O], vals: openArray[V], i: int) =
+    a: var VarBinaryArray[V, O]; vals: openArray[V]; i: int) =
   ## Inserts several non-null values before index `i`.
   a.insert(asOptions(vals), i)
 
 proc setLen*[V: string | seq[byte]; O: int32 | int64](
-    a: var VarBinaryArray[V, O], n: int, fill: Option[V] = none(V)) =
+    a: var VarBinaryArray[V, O]; n: int; fill: Option[V] = none(V)) =
   ## Resizes to `n`, growing with `fill` (null by default).
   ##
   ## Raises `ValueError` for a negative length.
   resizeWith(a, n, fill)
 
-
+{.pop.}

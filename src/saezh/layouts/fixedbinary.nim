@@ -64,6 +64,61 @@ proc `[]`*(a: FixedSizeBinaryArray, i: int): Option[seq[byte]] =
   else:
     some(readBytes(a, i))
 
+{.push overflowChecks: off.}
+  # Header arithmetic stays plain: offsets are validated at construction
+  # and stored arithmetic on them must not cost a per-element `jo`.
+
+# --- read header ------------------------------------------------------------
+
+type FixedSizeBinaryReadHeader* = object
+  ## Zero-copy snapshot of a fixed-size binary array: first byte of logical
+  ## element 0, the value width and the validity bits.
+  data*: pointer
+  width*: int
+  length*: int
+  validity*: ValidityBits
+
+template readHeader*(a: FixedSizeBinaryArray): FixedSizeBinaryReadHeader =
+  ## Header for repeated `bytesAt` / `isNull`; hoist it out of hot loops.
+  block:
+    var h: FixedSizeBinaryReadHeader
+    h.width = a.base.dtype.byteWidth
+    h.length = a.base.len
+    if h.length > 0:
+      h.data = offsetPtr(a.base.buffers[1].dataPtr, a.base.offset * h.width)
+    h.validity = validityBitsAt(a.base, 0)
+    h
+
+template unsafeIsNull*(h: FixedSizeBinaryReadHeader, i: int): bool =
+  ## Unchecked twin of `isNull`: no bounds check; `i` must be in
+  ## `0 ..< h.length`.
+  isNullBit(h.validity, i)
+
+template isNull*(h: FixedSizeBinaryReadHeader, i: int): bool =
+  ## True when element `i` is null; `IndexDefect` when out of range.
+  block:
+    let index = i
+    checkHeaderIndex(index, h.length)
+    unsafeIsNull(h, index)
+
+iterator validIndices*(h: FixedSizeBinaryReadHeader): int =
+  ## Valid element indices; skips nulls a validity byte at a time.
+  for i in validIndices(h.validity.bits, h.validity.shift, h.length):
+    yield i
+
+template unsafeBytesAt*(h: FixedSizeBinaryReadHeader, i: int): untyped =
+  ## Unchecked twin of `bytesAt`: no bounds check; `i` must be in
+  ## `0 ..< h.length`.
+  cast[ptr UncheckedArray[byte]](cast[pointer](cast[uint](h.data) +
+    uint(i) * uint(h.width))).toOpenArray(0, h.width - 1)
+
+template bytesAt*(h: FixedSizeBinaryReadHeader, i: int): untyped =
+  ## Zero-copy `openArray[byte]` view of element `i`'s `width` bytes.
+  block:
+    let index = i
+    checkHeaderIndex(index, h.length)
+    unsafeBytesAt(h, index)
+
 template bytesAt*(a: FixedSizeBinaryArray, i: int): untyped =
   ## Zero-copy `openArray[byte]` view of element `i`'s `byteWidth` bytes.
   ##
@@ -187,3 +242,5 @@ proc setLen*(a: var FixedSizeBinaryArray, n: int,
   ##
   ## Raises `ValueError` for a negative length or a wrong fill width.
   resizeWith(a, n, fill)
+
+{.pop.}

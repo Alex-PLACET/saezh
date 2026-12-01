@@ -36,35 +36,9 @@ mkdir -p "$OUT"
 require_lib "$ARROW_LIB/libarrow.so" ARROW_CPP
 
 readonly slots=16381
-readonly preferred_cpu=18
 
-# Pin to one allowed CPU: `preferred_cpu` when the current affinity allows it,
-# else the first allowed id.
-first_allowed_cpu() {
-  local list part a b i
-  local -a ids parts
-  list="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
-  [[ -n $list ]] || { echo 0; return; }
-  IFS=',' read -ra parts <<< "$list"
-  for part in "${parts[@]}"; do
-    [[ -n $part ]] || continue
-    if [[ $part == *-* ]]; then
-      a="${part%-*}"; b="${part#*-}"
-      for ((i = a; i <= b; i++)); do ids+=("$i"); done
-    else
-      ids+=("$part")
-    fi
-  done
-  for i in "${ids[@]}"; do
-    [[ $i == "$preferred_cpu" ]] && { echo "$preferred_cpu"; return; }
-  done
-  echo "${ids[0]:-0}"
-}
-CPU="${CPU:-$(first_allowed_cpu)}"
-if ! taskset -c "$CPU" true >/dev/null 2>&1; then
-  echo "CPU=$CPU is not in the current affinity; set CPU=<allowed id>" >&2
-  exit 1
-fi
+CPU="${CPU:-$(pick_cpu 18)}"
+require_cpu "$CPU"
 
 ARGS=("$@")
 SRC="$ROOT/benchmarks/cross"

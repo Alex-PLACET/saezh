@@ -15,52 +15,52 @@ template primitiveBench(T: typedesc) =
   bench(tag & ".newPrimitiveArray", sizes(),
         proc(n: int): seq[T] = allVals[0 ..< n],
         proc(vals: seq[T]) =
-          let a = newPrimitiveArray[T](vals, nullable = false)
-          keep a.len)
+    let a = newPrimitiveArray[T](vals, nullable = false)
+    keep a.len)
   bench(tag & ".newPrimitiveArray 10% null", sizes(),
         proc(n: int): seq[bool] = allValidity[0 ..< n],
         proc(validity: seq[bool]) =
-          let a = newPrimitiveArray[T](allVals[0 ..< validity.len], validity)
-          keep a.len)
+    let a = newPrimitiveArray[T](allVals[0 ..< validity.len], validity)
+    keep a.len)
   bench(tag & ".[]", sizes(),
         proc(n: int): PrimitiveArray[T] =
-          newPrimitiveArray[T](allVals[0 ..< n], nullable = false),
+    newPrimitiveArray[T](allVals[0 ..< n], nullable = false),
         proc(a: PrimitiveArray[T]) =
-          for i in 0 ..< a.len:
-            let v = a[i]
-            if v.isSome:
-              keep v.get)
+    for i in 0 ..< a.len:
+      let v = a[i]
+      if v.isSome:
+        keep v.get)
   bench(tag & ".values", sizes(),
         proc(n: int): PrimitiveArray[T] =
-          newPrimitiveArray[T](allVals[0 ..< n], nullable = false),
+    newPrimitiveArray[T](allVals[0 ..< n], nullable = false),
         proc(a: PrimitiveArray[T]) =
-          for v in a.values:
-            keep v)
+    for v in a.values:
+      keep v)
   bench(tag & ".pairs", sizes(),
         proc(n: int): PrimitiveArray[T] =
-          newPrimitiveArray[T](allVals[0 ..< n]),
+    newPrimitiveArray[T](allVals[0 ..< n]),
         proc(a: PrimitiveArray[T]) =
-          for _, v in a.pairs:
-            keep v.isSome)
+    for _, v in a.pairs:
+      keep v.isSome)
   bench(tag & ".copy", sizes(),
         proc(n: int): PrimitiveArray[T] =
-          newPrimitiveArray[T](allVals[0 ..< n]),
+    newPrimitiveArray[T](allVals[0 ..< n]),
         proc(a: PrimitiveArray[T]) =
-          var b = a
-          keep b.len)
+    var b = a
+    keep b.len)
   bench(tag & ".add", sizes(),
         proc(n: int): seq[T] = allVals[0 ..< n],
         proc(vals: seq[T]) =
-          var a = newPrimitiveArray[T](newSeq[T](), nullable = false)
-          for v in vals:
-            a.add(v)
-          keep a.len)
+    var a = newPrimitiveArray[T](newSeq[T](), nullable = false)
+    for v in vals:
+      a.add(v)
+    keep a.len)
   bench(tag & ".add(openArray)", sizes(),
         proc(n: int): seq[T] = allVals[0 ..< n],
         proc(vals: seq[T]) =
-          var a = newPrimitiveArray[T](newSeq[T](), nullable = false)
-          a.add(vals)
-          keep a.len)
+    var a = newPrimitiveArray[T](newSeq[T](), nullable = false)
+    a.add(vals)
+    keep a.len)
 
 proc main() =
   setup("Primitive arrays")

@@ -33,67 +33,67 @@ proc main() =
   bench("exportArrow int32", sizeList,
         proc(n: int): Array = arrayFor(n),
         proc(a: Array) =
-          var ex = exportArrow(a)
-          keep ex.array.length
-          ex.array.release(addr ex.array)
-          ex.schema.release(addr ex.schema))
+    var ex = exportArrow(a)
+    keep ex.array.length
+    ex.array.release(addr ex.array)
+    ex.schema.release(addr ex.schema))
   bench("exportArrow string", sizeList,
         proc(n: int): Array = stringArrayFor(n),
         proc(a: Array) =
-          var ex = exportArrow(a)
-          keep ex.array.length
-          ex.array.release(addr ex.array)
-          ex.schema.release(addr ex.schema))
+    var ex = exportArrow(a)
+    keep ex.array.length
+    ex.array.release(addr ex.array)
+    ex.schema.release(addr ex.schema))
   bench("exportArrow nested", sizeList,
         proc(n: int): Array = nestedArrayFor(n),
         proc(a: Array) =
-          var ex = exportArrow(a)
-          keep ex.array.length
-          ex.array.release(addr ex.array)
-          ex.schema.release(addr ex.schema))
+    var ex = exportArrow(a)
+    keep ex.array.length
+    ex.array.release(addr ex.array)
+    ex.schema.release(addr ex.schema))
   bench("exportArrowSchema int32", sizeList,
         proc(n: int): Array = arrayFor(n),
         proc(a: Array) =
-          var s = exportArrowSchema(a)
-          keep $s.format
-          s.release(addr s))
+    var s = exportArrowSchema(a)
+    keep $s.format
+    s.release(addr s))
 
   # Round trip: export (consumes the array) then import back.
   bench("importArrow round trip int32", sizeList,
         proc(n: int): Array = arrayFor(n),
         proc(a: Array) =
-          var ex = exportArrow(a)
-          let back = importArrow(ex.array, ex.schema)
-          keep back.len)
+    var ex = exportArrow(a)
+    let back = importArrow(ex.array, ex.schema)
+    keep back.len)
   bench("importArrow round trip string", sizeList,
         proc(n: int): Array = stringArrayFor(n),
         proc(a: Array) =
-          var ex = exportArrow(a)
-          let back = importArrow(ex.array, ex.schema)
-          keep back.len)
+    var ex = exportArrow(a)
+    let back = importArrow(ex.array, ex.schema)
+    keep back.len)
 
   # Zero-copy view: the source array stays alive across the import.
   bench("importArrowView int32", sizeList,
         proc(n: int): Array = arrayFor(n),
         proc(src: Array) =
-          var src = src
-          var ex = exportArrowView(src)
-          let view = importArrowView(addr ex.array, addr ex.schema)
-          keep view.len)
+    var src = src
+    var ex = exportArrowView(src)
+    let view = importArrowView(addr ex.array, addr ex.schema)
+    keep view.len)
   bench("importArrowView string", sizeList,
         proc(n: int): Array = stringArrayFor(n),
         proc(src: Array) =
-          var src = src
-          var ex = exportArrowView(src)
-          let view = importArrowView(addr ex.array, addr ex.schema)
-          keep view.len)
+    var src = src
+    var ex = exportArrowView(src)
+    let view = importArrowView(addr ex.array, addr ex.schema)
+    keep view.len)
   bench("importArrowView nested", sizeList,
         proc(n: int): Array = nestedArrayFor(n),
         proc(src: Array) =
-          var src = src
-          var ex = exportArrowView(src)
-          let view = importArrowView(addr ex.array, addr ex.schema)
-          keep view.len)
+    var src = src
+    var ex = exportArrowView(src)
+    let view = importArrowView(addr ex.array, addr ex.schema)
+    keep view.len)
   finish()
 
 when isMainModule:

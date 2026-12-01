@@ -122,7 +122,8 @@ proc validateBuffers(dtype: DataType, length, offset: int,
   let size = offset + length
   template fail(reason: string) =
     raise newException(ValueError,
-      "invalid " & format(dtype) & " array: " & reason)  # LCOV_EXCL_LINE validator error-message line
+      "invalid " & format(dtype) & " array: " &
+          reason) # LCOV_EXCL_LINE validator error-message line
   template minBytes(idx, n: int) =
     if buffers[idx].len < n:
       fail("buffer " & $idx & " too small")

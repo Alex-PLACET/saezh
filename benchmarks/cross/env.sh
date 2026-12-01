@@ -24,3 +24,34 @@ require_lib() {
     exit 1
   fi
 }
+
+# pick_cpu PREFERRED: echo PREFERRED when the current affinity allows it, else
+# the first allowed CPU id (or 0 when the affinity cannot be read).
+pick_cpu() {
+  local preferred="$1" list part a b i
+  local -a ids parts
+  list="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
+  [[ -n $list ]] || { echo "$preferred"; return; }
+  IFS=',' read -ra parts <<< "$list"
+  for part in "${parts[@]}"; do
+    [[ -n $part ]] || continue
+    if [[ $part == *-* ]]; then
+      a="${part%-*}"; b="${part#*-}"
+      for ((i = a; i <= b; i++)); do ids+=("$i"); done
+    else
+      ids+=("$part")
+    fi
+  done
+  for i in "${ids[@]}"; do
+    [[ $i == "$preferred" ]] && { echo "$preferred"; return; }
+  done
+  echo "${ids[0]:-0}"
+}
+
+# require_cpu CPU: fail with an actionable message unless CPU is allowed.
+require_cpu() {
+  if ! taskset -c "$1" true >/dev/null 2>&1; then
+    echo "CPU=$1 is not in the current affinity; set CPU=<allowed id>" >&2
+    exit 1
+  fi
+}

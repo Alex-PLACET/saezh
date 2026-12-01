@@ -14,17 +14,19 @@ proc readFixedKey*(a: Array, i: int): int =
   let physical = a.offset + i
   if a.buffers[0].len > 0 and not getBit(a.buffers[0].dataPtr, physical):
     return -1
-  let buf = a.buffers[1]
+  # Borrow, not copy: `Buffer`'s `=copy` deep-copies the key payload, which
+  # would make every keyed read O(n) and a sweep O(n^2).
+  let buf = addr a.buffers[1]
   case a.dtype.kind
-  of dtInt8: int(load[int8](buf, physical))
-  of dtUInt8: int(load[uint8](buf, physical))
-  of dtInt16: int(load[int16](buf, physical))
-  of dtUInt16: int(load[uint16](buf, physical))
-  of dtInt32: int(load[int32](buf, physical))
-  of dtUInt32: int(load[uint32](buf, physical))
-  of dtInt64: int(load[int64](buf, physical))
+  of dtInt8: int(load[int8](buf[], physical))
+  of dtUInt8: int(load[uint8](buf[], physical))
+  of dtInt16: int(load[int16](buf[], physical))
+  of dtUInt16: int(load[uint16](buf[], physical))
+  of dtInt32: int(load[int32](buf[], physical))
+  of dtUInt32: int(load[uint32](buf[], physical))
+  of dtInt64: int(load[int64](buf[], physical))
   of dtUInt64:
-    let u = load[uint64](buf, physical)
+    let u = load[uint64](buf[], physical)
     if u > uint64(high(int)): raise newException(ValueError, "dictionary key overflow")
     int(u)
   else:
@@ -78,12 +80,12 @@ proc dictionaryFromValues*(tmpl: Array, vals: openArray[Value]): Array =
       continue
     var found = -1
     for d, existing in dictVals:
-      if existing == v:  # LCOV_EXCL_LINE dictionary dedup hit on insert
+      if existing == v: # LCOV_EXCL_LINE dictionary dedup hit on insert
         found = d
         break
-    if found < 0:  # LCOV_EXCL_LINE gcov folds the intern miss into the next recorded line
-      dictVals.add v  # LCOV_EXCL_LINE new dictionary entry on insert
-      found = dictVals.len - 1  # LCOV_EXCL_LINE key assignment for the new entry
+    if found < 0: # LCOV_EXCL_LINE gcov folds the intern miss into the next recorded line
+      dictVals.add v # LCOV_EXCL_LINE new dictionary entry on insert
+      found = dictVals.len - 1 # LCOV_EXCL_LINE key assignment for the new entry
     keys[i] = found
     validBits[i] = true
   let dict = fromValues(tmpl.dict[0], dictVals)
@@ -109,7 +111,7 @@ proc dictionaryInsertRange*(dst: var Array, pos: int, src: Array, start,
   let w = keyWidth(dst.dtype.kind)
   var tempKeys = newBuffer(count * w)
   for j in 0 ..< count:
-    let sp = src.offset + start + j  # LCOV_EXCL_LINE gcov folds the source key index into the loop body
+    let sp = src.offset + start + j # LCOV_EXCL_LINE gcov folds the source key index into the loop body
     if src.buffers[0].len > 0 and not getBit(src.buffers[0].dataPtr, sp):
       continue
     let value = valueAt(src, start + j)
@@ -118,7 +120,7 @@ proc dictionaryInsertRange*(dst: var Array, pos: int, src: Array, start,
       if valueAt(dict, d) == value:
         found = d
         break
-    if found < 0:  # LCOV_EXCL_LINE gcov folds the insert miss into the next recorded line
+    if found < 0: # LCOV_EXCL_LINE gcov folds the insert miss into the next recorded line
       let tmp = fromValues(dict, [value])
       insertRange(dict, dict.len, tmp, 0, 1)
       found = dict.len - 1
@@ -170,4 +172,4 @@ proc dictionaryDeleteRange*(dst: var Array, start, count: int) =
   dropValidity(dst, physical, count)
   dst.nullCount = dst.nullCount - nullsRemoved
   dst.length = dst.length - count
-  compactDictionary(dst)  # LCOV_EXCL_LINE gcov folds compactDictionary into the length update; the dictionary does shrink
+  compactDictionary(dst) # LCOV_EXCL_LINE gcov folds compactDictionary into the length update; the dictionary does shrink

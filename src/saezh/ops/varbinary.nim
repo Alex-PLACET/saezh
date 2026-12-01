@@ -38,7 +38,7 @@ proc varBinaryValueAt(a: Array, i: int): Value =
     return nullValue()
   let physical = a.offset + i
   let lo = readOffset(a, physical)
-  let hi = readOffset(a, physical + 1)  # LCOV_EXCL_LINE second offset read
+  let hi = readOffset(a, physical + 1) # LCOV_EXCL_LINE second offset read
   var s = newString(int(hi - lo))
   if hi > lo:
     copyMem(addr s[0], offsetPtr(a.buffers[2].dataPtr, int(lo)), int(hi - lo))
@@ -89,7 +89,8 @@ proc varBinaryInsertRange(dst: var Array, pos: int, src: Array, start,
   #    the offsets inserted next are not shifted themselves.
   for j in physical + 1 .. dst.offset + dst.length:
     let v = readOffset(dst, j)
-    writeOffset(dst.buffers[1], j, addOffsetChecked(v, byteCount), wide)  # LCOV_EXCL_LINE trailing-offset shift on insert
+    writeOffset(dst.buffers[1], j, addOffsetChecked(v, byteCount),
+        wide) # LCOV_EXCL_LINE trailing-offset shift on insert
   # 2. Copy the payload bytes in.
   if byteCount > 0:
     insertBytes(dst.buffers[2], int(dstOff),

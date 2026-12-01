@@ -38,9 +38,12 @@ type
     ##
     ## Callbacks return a POSIX error code (`0` on success); `getLastError`
     ## supplies the message for the most recent failure.
-    getSchema*: proc (s: ptr ArrowArrayStream, o: ptr ArrowSchema): cint {.cdecl, gcsafe, raises: [].}
-    getNext*: proc (s: ptr ArrowArrayStream, o: ptr ArrowArray): cint {.cdecl, gcsafe, raises: [].}
-    getLastError*: proc (s: ptr ArrowArrayStream): cstring {.cdecl, gcsafe, raises: [].}
+    getSchema*: proc (s: ptr ArrowArrayStream,
+        o: ptr ArrowSchema): cint {.cdecl, gcsafe, raises: [].}
+    getNext*: proc (s: ptr ArrowArrayStream, o: ptr ArrowArray): cint {.cdecl,
+        gcsafe, raises: [].}
+    getLastError*: proc (s: ptr ArrowArrayStream): cstring {.cdecl, gcsafe,
+        raises: [].}
     release*: proc (s: ptr ArrowArrayStream) {.cdecl, gcsafe, raises: [].}
     privateData*: pointer
 

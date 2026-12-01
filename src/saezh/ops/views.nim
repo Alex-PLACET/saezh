@@ -17,7 +17,7 @@ proc viewBytes*(a: Array, physical: int): string =
   if n <= viewInlineSize:
     result = newString(n)
     if n > 0:
-      copyMem(addr result[0], addr w.prefix[0], n)  # LCOV_EXCL_LINE inline view prefix copy
+      copyMem(addr result[0], addr w.prefix[0], n) # LCOV_EXCL_LINE inline view prefix copy
   else:
     let bufIdx = w.bufIdx
     let off = w.offset
@@ -49,7 +49,8 @@ proc appendLongView(dst: var Array, s: string): ViewWord =
     dst.buffers.add newBuffer(0)
     bufIdx = dst.buffers.len - viewMinBuffers
   let off = int32(dst.buffers[bufIdx + viewFirstDataBuffer].len)
-  dst.buffers[bufIdx + viewFirstDataBuffer].add(s.toOpenArrayByte(0, s.len - 1))  # LCOV_EXCL_LINE long-value append on view insert
+  dst.buffers[bufIdx + viewFirstDataBuffer].add(s.toOpenArrayByte(0, s.len -
+      1)) # LCOV_EXCL_LINE long-value append on view insert
   result.len = int32(s.len)
   if s.len >= viewPrefixSize:
     copyMem(addr result.prefix[0], unsafeAddr s[0], viewPrefixSize)
@@ -118,11 +119,12 @@ proc viewInsertRange(dst: var Array, pos: int, src: Array, start, count: int) =
   var words = newBuffer(count * viewSize)
   for j in 0 ..< count:
     let sp = src.offset + start + j
-    if src.buffers[0].len > 0 and not getBit(src.buffers[0].dataPtr, sp):  # LCOV_EXCL_LINE source validity check on view insert
+    if src.buffers[0].len > 0 and not getBit(src.buffers[0].dataPtr,
+        sp): # LCOV_EXCL_LINE source validity check on view insert
       continue
     var w: ViewWord
     copyMem(addr w, offsetPtr(src.buffers[1].dataPtr, sp * viewSize), viewSize)
-    if w.len > viewInlineSize:  # LCOV_EXCL_LINE long-value branch on view insert
+    if w.len > viewInlineSize: # LCOV_EXCL_LINE long-value branch on view insert
       # Out-of-line: re-append into this array's own data buffers.
       let s = viewBytes(src, sp)
       w = appendLongView(dst, s)
@@ -139,4 +141,4 @@ proc viewDeleteRange(dst: var Array, start, count: int) =
   deleteBytes(dst.buffers[1], physical * viewSize, count * viewSize)
   dropValidity(dst, physical, count)
   dst.nullCount = dst.nullCount - nullsRemoved
-  dst.length = dst.length - count  # LCOV_EXCL_LINE view length update on delete
+  dst.length = dst.length - count # LCOV_EXCL_LINE view length update on delete

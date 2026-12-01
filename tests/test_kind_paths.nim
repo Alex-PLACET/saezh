@@ -59,8 +59,10 @@ suite "Every list kind through the ops engine":
 
 suite "Encoded kinds through the ops engine":
   ltest "dictionary insert merges dictionaries":
-    var a = newDictionaryArray[int16]([0'i16], newStringArray(@["x"]).toArray).toArray
-    var b = newDictionaryArray[int16]([0'i16], newStringArray(@["y"]).toArray).toArray
+    var a = newDictionaryArray[int16]([0'i16], newStringArray(@[
+        "x"]).toArray).toArray
+    var b = newDictionaryArray[int16]([0'i16], newStringArray(@[
+        "y"]).toArray).toArray
     a.insert(b, 1)
     check a.len == 2
     check $a == "[x, y]"
@@ -107,9 +109,11 @@ suite "Decimal and interval payloads for every width":
       discard $d
 
   ltest "interval payloads":
-    var dt = newPrimitiveArray[DaysTimeInterval]([DaysTimeInterval(days: 1, milliseconds: 2)]).toArray
+    var dt = newPrimitiveArray[DaysTimeInterval]([DaysTimeInterval(days: 1,
+        milliseconds: 2)]).toArray
     check dt[0].daysTimeVal.days == 1
-    var mdn = newPrimitiveArray[MonthDayNanoInterval]([MonthDayNanoInterval(months: 3)]).toArray
+    var mdn = newPrimitiveArray[MonthDayNanoInterval]([MonthDayNanoInterval(
+        months: 3)]).toArray
     check mdn[0].mdnVal.months == 3
     check $mdn[0] == "3M0d0ns"
 

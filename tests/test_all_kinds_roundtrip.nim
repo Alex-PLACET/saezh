@@ -92,7 +92,8 @@ suite "Every kind round-trips through C data":
     checkRT(newDenseUnionArray(@[c1, c2], [int8 0, 1], [int32 0, 1]).toArray,
             "denseUnion")
     checkRT(newDictionaryArray[int16]([0'i16, 1'i16],
-                                      newStringArray(@["x", "y"]).toArray).toArray,
+                                      newStringArray(@["x",
+                                          "y"]).toArray).toArray,
             "dictionary")
     checkRT(runEndEncode(arr([1'i32, 1, 2]), int16).toArray, "ree")
 

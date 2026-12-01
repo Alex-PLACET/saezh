@@ -150,12 +150,12 @@ proc runEndInsertRange*(dst: var Array, pos: int, src: Array, start,
   var inserted = false
   for (runLen, v) in runs:
     if not inserted and consumed + runLen > pos:
-      let head = pos - consumed  # LCOV_EXCL_LINE gcov folds the run head split into the next recorded line
+      let head = pos - consumed # LCOV_EXCL_LINE gcov folds the run head split into the next recorded line
       if head > 0:
         newRuns.add (head, v)
       for fv in flat:
         newRuns.add (1, fv)
-      let tail = runLen - head  # LCOV_EXCL_LINE gcov folds the run tail split into the next recorded line
+      let tail = runLen - head # LCOV_EXCL_LINE gcov folds the run tail split into the next recorded line
       if tail > 0:
         newRuns.add (tail, v)
       inserted = true

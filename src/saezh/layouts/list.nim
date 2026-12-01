@@ -73,7 +73,7 @@ proc newListViewArrayImpl(values: sink Array, offsets, sizes: openArray[int],
       raise newException(ValueError, "view exceeds child length")
     if offsets[i] + sizes[i] > high(int32) and not large:
       raise newException(ValueError, "offset overflow")
-  let n = offsets.len  # LCOV_EXCL_LINE offsets length check with an empty list
+  let n = offsets.len # LCOV_EXCL_LINE offsets length check with an empty list
   checkValidity(validity, n)
   let w = if large: 8 else: 4
   var offBuf = newBuffer(n * w)
@@ -140,6 +140,80 @@ proc newFixedSizeListArray*(values: sink Array, listSize: int,
   var bufs = @[if nulls > 0: packBits(validity) else: newBuffer(0)]
   result.base = newArrayFromBuffers(dt, n, bufs, @[child])
   result = withSchema(result, name, metadata, nullable)
+
+{.push overflowChecks: off.}
+  # Header arithmetic stays plain: offsets are validated at construction
+  # and stored arithmetic on them must not cost a per-element `jo`.
+
+# --- read header ------------------------------------------------------------
+
+type ListReadHeader*[O: int32 | int64] = object
+  ## Zero-copy snapshot of an offset list: offset entry of logical element 0
+  ## and the validity bits. Valid while the array is unmodified.
+  offsets*: ptr UncheckedArray[O]
+  length*: int
+  validity*: ValidityBits
+
+template makeListReadHeader[O: int32 | int64](a: Array): ListReadHeader[O] =
+  block:
+    var h: ListReadHeader[O]
+    h.length = a.len
+    h.offsets = cast[ptr UncheckedArray[O]](
+      offsetPtr(a.buffers[1].dataPtr, a.offset * sizeof(O)))
+    h.validity = validityBitsAt(a, 0)
+    h
+
+template readHeader*[O: int32 | int64](a: ListArray, _: typedesc[O]):
+    ListReadHeader[O] =
+  ## `dtList` with `int32`, `dtLargeList` with `int64`; `ValueError` for any
+  ## other list kind or width (list views and fixed-size lists have no header).
+  block:
+    if a.base.kind != (when O is int32: dtList else: dtLargeList):
+      raise newException(ValueError,
+        "cannot read " & format(a.base.dtype) & " offsets as " & $O)
+    makeListReadHeader[O](a.base)
+
+template unsafeIsNull*[O: int32 | int64](h: ListReadHeader[O], i: int): bool =
+  ## Unchecked twin of `isNull`: no bounds check; `i` must be in
+  ## `0 ..< h.length`.
+  isNullBit(h.validity, i)
+
+template isNull*[O: int32 | int64](h: ListReadHeader[O], i: int): bool =
+  ## True when element `i` is null; `IndexDefect` when out of range.
+  block:
+    let index = i
+    checkHeaderIndex(index, h.length)
+    unsafeIsNull(h, index)
+
+iterator validIndices*[O: int32 | int64](h: ListReadHeader[O]): int =
+  ## Valid element indices; skips nulls a validity byte at a time.
+  for i in validIndices(h.validity.bits, h.validity.shift, h.length):
+    yield i
+
+template unsafeBounds*[O: int32 | int64](h: ListReadHeader[O],
+                                        i: int): Slice[int] =
+  ## Unchecked twin of `bounds`: no bounds check; `i` must be in
+  ## `0 ..< h.length`.
+  int(h.offsets[i]) ..< int(h.offsets[i + 1])
+
+template unsafeBoundsLen*[O: int32 | int64](h: ListReadHeader[O],
+                                           i: int): int =
+  ## Unchecked child count of element `i`: `unsafeBounds(i).len` without
+  ## building the `Slice`. Subtract in the offset width (see
+  ## `VarBinaryReadHeader.unsafeBytesLen`) and unsigned, so template expansion
+  ## at the caller adds neither a sign-extend chain nor an overflow check.
+  # Full-width difference, so offsets past 4 GiB keep their real length.
+  when O is int32:
+    int(cast[uint32](h.offsets[i + 1]) - cast[uint32](h.offsets[i]))
+  else:
+    headerOffsetSpan(h.offsets[i], h.offsets[i + 1])
+
+template bounds*[O: int32 | int64](h: ListReadHeader[O], i: int): Slice[int] =
+  ## Child range of element `i`, as `ListArray.bounds`.
+  block:
+    let index = i
+    checkHeaderIndex(index, h.length)
+    unsafeBounds(h, index)
 
 proc child*(a: ListArray): lent Array =
   ## Borrowed child array holding every list's elements.
@@ -211,3 +285,5 @@ proc insertList*(a: var ListArray, items: Array, i: int) =
   var v = listValue(arrayToSeq(items), a.base.dtype.kind)
   let tmp = fromValues(a.base, [v])
   insertRange(a.base, i, tmp, 0, 1)
+
+{.pop.}

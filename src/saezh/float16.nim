@@ -96,9 +96,11 @@ proc toFloat32*(h: Float16): float32 =
       m = m shl 1
       inc shifts
     m = m and f16MantMask
-    let newExp = uint32(f32Bias - f16Bias + 1 - shifts)  # LCOV_EXCL_LINE subnormal widening exponent
-    return cast[float32](sign or (newExp shl f32MantBits) or (m shl mantShift))  # LCOV_EXCL_LINE subnormal widening result
-  if exp == f16ExpMax:  # LCOV_EXCL_LINE infinity/NaN widening branch
+    let newExp = uint32(f32Bias - f16Bias + 1 -
+        shifts) # LCOV_EXCL_LINE subnormal widening exponent
+    return cast[float32](sign or (newExp shl f32MantBits) or (
+        m shl mantShift)) # LCOV_EXCL_LINE subnormal widening result
+  if exp == f16ExpMax: # LCOV_EXCL_LINE infinity/NaN widening branch
     if mant == 0:
       return cast[float32](sign or f32Inf)
     return cast[float32](sign or f32QuietNaN)

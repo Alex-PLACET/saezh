@@ -148,12 +148,14 @@ suite "types":
     check $Decimal[int32](value: 1'i32, scale: -2) == "100"
     check $Decimal[int32](value: 0'i32, scale: 2) == "0.00"
     check $Decimal[int64](value: -123'i64, scale: 0) == "-123"
-    check $Decimal[Int128](value: parseInt128("170141183460469231731687303715884105727"), scale: 0) ==
+    check $Decimal[Int128](value: parseInt128(
+        "170141183460469231731687303715884105727"), scale: 0) ==
       "170141183460469231731687303715884105727"
 
   ltest "Decimal equality includes scale":
     check Decimal[int32](value: 1'i32, scale: 2) == Decimal[int32](value: 1'i32, scale: 2)
-    check not (Decimal[int32](value: 1'i32, scale: 2) == Decimal[int32](value: 1'i32, scale: 3))
+    check not (Decimal[int32](value: 1'i32, scale: 2) == Decimal[int32](
+        value: 1'i32, scale: 3))
 
   ltest "temporal borrowed ops":
     check DateDays(1) < DateDays(2)

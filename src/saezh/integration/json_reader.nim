@@ -113,7 +113,7 @@ proc fieldType(t: JsonNode): DataType =
     let dt = unitDataType(t["unit"].getStr, name)
     if name == "timestamp" and t.hasKey("timezone"):
       result = dt
-      result.timezone = t["timezone"].getStr  # LCOV_EXCL_LINE timestamp timezone assignment
+      result.timezone = t["timezone"].getStr # LCOV_EXCL_LINE timestamp timezone assignment
       return
     dt
   of "interval":
@@ -198,7 +198,7 @@ proc readJsonSchema*(j: JsonNode): Array =
 proc hexToBytes(s: string): seq[byte] =
   ## Decodes a hex string; raises `ValueError` for odd length or a bad digit.
   let decoded = parseHexStr(s)
-  result = @(decoded.toOpenArrayByte(0, decoded.high))  # LCOV_EXCL_LINE hex byte assembly
+  result = @(decoded.toOpenArrayByte(0, decoded.high)) # LCOV_EXCL_LINE hex byte assembly
 
 proc storeInts(buf: var Buffer, dt: DataType, vals: openArray[int64]) =
   ## Stores `vals` as the integer or temporal payload of `dt`.
@@ -252,7 +252,7 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
                  isDictionary = true): Array
 
 proc buildDictionary(column: JsonNode, field: JsonNode, j: JsonNode): Array =
-  let dict = field["dictionary"]  # LCOV_EXCL_LINE dictionary descriptor read
+  let dict = field["dictionary"] # LCOV_EXCL_LINE dictionary descriptor read
   let id = dict["id"].getInt
   var valueTemplate: Array
   var found = false
@@ -338,7 +338,8 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
         let x = dn[i]
         var v = MonthDayNanoInterval(months: int32(x["months"].getInt),
                                      days: int32(x["days"].getInt),
-                                     nanoseconds: x["nanoseconds"].getBiggestInt)
+                                     nanoseconds: x[
+                                         "nanoseconds"].getBiggestInt)
         store(data, i, v)
     result = finish(@[validBuf, data])
   of dtDecimal32, dtDecimal64, dtDecimal128, dtDecimal256:

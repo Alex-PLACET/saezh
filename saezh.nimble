@@ -121,16 +121,14 @@ task bench, "Run benchmarks in release mode (-- --quick for small sizes)":
          paths = "--path:src --path:benchmarks")
     exec "build/bench/bin/" & f & args
 
-task benchCross, "Run the three-way read-only benchmark (needs Arrow + Sparrow Release builds)":
-  ## Cross-implementation suite: saezh here, plus bench_arrow/bench_sparrow
-  ## from benchmarks/cross. Override the C++ checkout paths with ARROW_CPP,
-  ## SPARROW and SPARROW_LIB; see benchmarks/RESULTS-cross.md for the Arrow
-  ## Release build command.
+task benchCross, "Run the Arrow C++ vs saezh read-only benchmark":
+  ## Requires the Arrow Release build; Sparrow's legacy driver is optional.
+  ## Override paths with ARROW_CPP, SPARROW and SPARROW_LIB.
   # Forward only the suite's own flags: nimble also exposes its internal
   # command line through commandLineParams(), which the drivers would choke on.
   var args = ""
   for a in commandLineParams():
-    if a == "--quick" or a.startsWith("--filter:") or a.startsWith("--out:"):
+    if a == "--quick" or a == "--verify-cases" or a.startsWith("--filter:") or a.startsWith("--out:"):
       args.add " " & quoteShell(a)
   exec "bash benchmarks/cross/run_all.sh" & args
 

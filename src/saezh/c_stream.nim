@@ -21,7 +21,8 @@ proc recordError(s: ptr ArrowArrayStream, msg: string) =
   except CatchableError:
     discard
 
-proc getSchemaCb(s: ptr ArrowArrayStream, o: ptr ArrowSchema): cint {.cdecl, gcsafe, raises: [].} =
+proc getSchemaCb(s: ptr ArrowArrayStream, o: ptr ArrowSchema): cint {.cdecl,
+    gcsafe, raises: [].} =
   if s == nil or s.privateData == nil or o == nil:
     return EINVAL
   try:
@@ -32,7 +33,8 @@ proc getSchemaCb(s: ptr ArrowArrayStream, o: ptr ArrowSchema): cint {.cdecl, gcs
     recordError(s, e.msg)
     EINVAL
 
-proc getNextCb(s: ptr ArrowArrayStream, o: ptr ArrowArray): cint {.cdecl, gcsafe, raises: [].} =
+proc getNextCb(s: ptr ArrowArrayStream, o: ptr ArrowArray): cint {.cdecl,
+    gcsafe, raises: [].} =
   if s == nil or s.privateData == nil or o == nil:
     return EINVAL
   try:
@@ -73,7 +75,8 @@ proc releaseStreamCb(s: ptr ArrowArrayStream) {.cdecl, gcsafe, raises: [].} =
   s.getLastError = nil
   s.release = nil
 
-proc exportArrowStream*(schema: Array, batches: sink seq[Array]): ArrowArrayStream =
+proc exportArrowStream*(schema: Array, batches: sink seq[
+    Array]): ArrowArrayStream =
   ## Export a schema and its batches as an owning `ArrowArrayStream`.
   ##
   ## Raises `ValueError` if any batch does not `sameType` the schema. The

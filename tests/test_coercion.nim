@@ -55,7 +55,8 @@ suite "Value payload coercion":
   ltest "float payloads interchange":
     check writeInto(dataType(dtFloat64), toValue(1.5'f32)).floatVal == 1.5
     check writeInto(dataType(dtFloat32), toValue(1.5'f64)).floatVal == 1.5
-    check writeInto(dataType(dtFloat16), toValue(f16.toFloat16(2.0'f32))).floatVal == 2.0
+    check writeInto(dataType(dtFloat16), toValue(f16.toFloat16(
+        2.0'f32))).floatVal == 2.0
 
   ltest "binary payloads interchange":
     check writeInto(dataType(dtString), toValue(@[byte 0x61])).bytesVal == "a"
@@ -135,8 +136,10 @@ suite "Value payload coercion":
     kinds.add newPrimitiveArray[DateDays]([DateDays(5)]).toArray
     kinds.add newPrimitiveArray[DurationNanoseconds]([DurationNanoseconds(5)]).toArray
     kinds.add newPrimitiveArray[IntervalMonths]([IntervalMonths(5)]).toArray
-    kinds.add newPrimitiveArray[DaysTimeInterval]([DaysTimeInterval(days: 1)]).toArray
-    kinds.add newPrimitiveArray[MonthDayNanoInterval]([MonthDayNanoInterval(months: 1)]).toArray
+    kinds.add newPrimitiveArray[DaysTimeInterval]([DaysTimeInterval(
+        days: 1)]).toArray
+    kinds.add newPrimitiveArray[MonthDayNanoInterval]([MonthDayNanoInterval(
+        months: 1)]).toArray
     for a in kinds:
       let v = valueAt(a, 0)
       check v.kind != dtDenseUnion
@@ -161,7 +164,7 @@ suite "Array API edge paths":
 
   ltest "delete slice edge cases":
     var a = newPrimitiveArray[int32]([1'i32, 2, 3]).toArray
-    a.delete(3 .. 1)   # empty slice (b < a): count <= 0
+    a.delete(3 .. 1) # empty slice (b < a): count <= 0
     check a.len == 3
     expect IndexDefect:
       a.delete(0 .. 5)

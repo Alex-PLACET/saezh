@@ -8,12 +8,16 @@ template rawPrimitiveValue(T: typedesc, data: pointer, physical: int): untyped =
     T(getBit(data, physical))
   else:
     block:
-      var v: T
-      # Construction validates the entire byte range; unsigned address
-      # arithmetic avoids redundant signed-overflow checks per element.
-      # copyMem also permits unaligned foreign buffers.
-      copyMem(addr v, cast[pointer](cast[uint](data) +
-        uint(physical) * uint(sizeof(T))), sizeof(T))
+      # `copyMem` overwrites every byte; the zero-fill would be dead work.
+      var v {.noInit.}: T
+      # Byte slots retain unaligned-load support and let the C compiler use
+      # pointer induction instead of integer address arithmetic.
+      type Slot = array[sizeof(T), byte]
+      let slots = cast[ptr UncheckedArray[Slot]](data)
+      {.push boundChecks: false.}
+      let selected = unsafeAddr slots[physical]
+      {.pop.}
+      copyMem(addr v, selected, sizeof(T))
       v
 
 proc storeRaw[T: PrimitiveType](a: var PrimitiveArray[T], physical: int, v: T) =
@@ -95,7 +99,8 @@ proc `[]`*[T: PrimitiveType](a: PrimitiveArray[T], i: int): Option[T] {.inline.}
   else:
     some(rawPrimitiveValue(T, a.base.buffers[1].dataPtr, physical))
 
-proc value*[T: PrimitiveType; I: int = int](a: PrimitiveArray[T], i: I): T {.inline.} =
+proc value*[T: PrimitiveType; I: int = int](a: PrimitiveArray[T],
+    i: I): T {.inline.} =
   ## Raw slot value ignoring validity; null slots yield unspecified data.
   ##
   ## Raises `IndexDefect` when out of range.
@@ -143,40 +148,14 @@ template value*[T: PrimitiveType](a: PrimitiveArray[T], i: int,
       rawPrimitiveValue(T, data,
         cast[int](uint(source[].offset) + uint(index)))
 
-iterator primitiveValidity(bitmap: pointer, start, length: int): bool =
-  # Read each bitmap byte once; never read past the final partial byte.
-  let bytes = cast[ptr UncheckedArray[byte]](bitmap)
-  var physical = uint(start)
-  var remaining = length
-  while remaining > 0:
-    let skip = int(physical and bitIndexMask)
-    let count = min(bitsPerByte - skip, remaining)
-    var bits = bytes[cast[int](physical shr byteIndexShift)] shr skip
-    for bit in 0 ..< count:
-      yield (bits and 1) != 0
-      bits = bits shr 1
-    physical += uint(count)
-    remaining -= count
-
 iterator items*[T: PrimitiveType](a: PrimitiveArray[T]): Option[T] =
-  ## Iterates elements as options, `none` for nulls.
+  ## Iterates elements as options, `none` for nulls, in logical order.
   ## The array must not be mutated during iteration.
-  let length = a.base.len
-  if length > 0:
-    let data = a.base.buffers[1].dataPtr
-    let off = uint(a.base.offset)
-    if a.base.buffers[0].len == 0:
-      for i in 0 ..< length:
-        yield some(rawPrimitiveValue(T, data, cast[int](off + uint(i))))
-    else:
-      let bitmap = a.base.buffers[0].dataPtr
-      var physical = off
-      for valid in primitiveValidity(bitmap, a.base.offset, length):
-        if valid:
-          yield some(rawPrimitiveValue(T, data, cast[int](physical)))
-        else:
-          yield none(T)
-        inc physical
+  ##
+  ## Same iterator as the read header's `items`, so slices, bit-packed bools
+  ## and validity-byte caching behave identically on both.
+  for v in items(a.readHeader):
+    yield v
 
 iterator pairs*[T: PrimitiveType](a: PrimitiveArray[T]): (int, Option[T]) =
   ## Iterates `(index, value)` pairs; do not mutate the array during iteration.
@@ -220,7 +199,7 @@ iterator validity*[T: PrimitiveType](a: PrimitiveArray[T]): bool =
       yield true
   else:
     let bitmap = a.base.buffers[0].dataPtr
-    for valid in primitiveValidity(bitmap, a.base.offset, length):
+    for valid in bitmapValidity(bitmap, a.base.offset, length):
       yield valid
 
 proc zeroNullValues*[T: PrimitiveType](a: var PrimitiveArray[T],

@@ -19,24 +19,6 @@ from collections import defaultdict
 
 HEADING = re.compile(r"^###\s+(.*?)\s+—\s+(.*?)\s+\[(\d+)%\]\s*$")
 
-# saezh names layouts by their Nim type (PrimitiveArray[int32]); Arrow and
-# Sparrow use the Arrow layout name (Int32Array). Map to the Arrow name so the
-# three land in the same table.
-LAYOUT_ALIASES = {
-    "DecimalArray[int32]": "Decimal32Array",
-    "PrimitiveArray[int32]": "Int32Array",
-    "PrimitiveArray[int64]": "Int64Array",
-    "PrimitiveArray[float64]": "Float64Array",
-    "PrimitiveArray[bool]": "BooleanArray",
-    "VarBinaryArray[string]": "StringArray",
-    "DecimalArray[int64]": "Decimal64Array",
-    "DictionaryArray[int32]": "DictionaryArray",
-    "UnionArray": "SparseUnionArray",
-}
-
-
-def canonical(layout):
-    return LAYOUT_ALIASES.get(layout, layout)
 ROW = re.compile(r"^\|\s*(\d+)\s*\|\s*([\d.]+|n/a)\s*\|\s*([\d.]+|n/a)\s*\|\s*([\d.]+|n/a)\s*\|\s*$")
 
 
@@ -51,14 +33,14 @@ def parse(path):
         for line in handle:
             heading = HEADING.match(line.rstrip("\n"))
             if heading:
-                layout = canonical(heading.group(1))
+                layout = heading.group(1)
                 mode, density = heading.group(2), int(heading.group(3))
                 continue
             row = ROW.match(line.rstrip("\n"))
             if row and layout is not None:
                 size = int(row.group(1))
-                if row.group(4) != "n/a":
-                    values[(layout, mode, density, size)] = float(row.group(4))
+                if row.group(3) != "n/a":
+                    values[(layout, mode, density, size)] = float(row.group(3)) / max(size, 1)
     return values
 
 
@@ -81,13 +63,10 @@ def main():
     layout_order = [
         "Int32Array", "Int64Array", "Float64Array", "BooleanArray",
         "StringArray", "LargeStringArray", "BinaryArray", "FixedSizeBinaryArray",
-        "Date32Array", "TimestampArray", "Decimal32Array", "Decimal64Array", "Decimal128Array",
+        "Date32Array", "TimestampArray",
+        "Decimal32Array", "Decimal64Array", "Decimal128Array",
         "ListArray", "StructArray", "MapArray", "DictionaryArray",
-        "DictionaryArray[int32]", "RunEndEncodedArray",
-        "SparseUnionArray", "UnionArray", "DenseUnionArray",
-        "PrimitiveArray[int32]", "PrimitiveArray[int64]",
-        "PrimitiveArray[float64]", "PrimitiveArray[bool]",
-        "VarBinaryArray[string]",
+        "RunEndEncodedArray", "SparseUnionArray", "DenseUnionArray",
     ]
     mode_order = ["raw", "checked", "optional"]
 
@@ -105,8 +84,8 @@ def main():
         out.write("## Results\n\n")
         out.write(
             "One table per (layout, mode), ns/element median, rows are null densities\n"
-            "and columns are array sizes. `n/a` means that implementation exposes no\n"
-            "public read path for that combination.\n\n"
+            "and columns are array sizes. `n/a` means that driver has no case for\n"
+            "the layout.\n\n"
         )
         for layout, mode in sorted(keys, key=lambda k: (layout_rank(k[0]), k[0], mode_rank(k[1]), k[1])):
             for density in densities:
@@ -119,7 +98,7 @@ def main():
                     cells = []
                     for source in (arrow, sparrow, nim):
                         value = source.get((layout, mode, density, size))
-                        cells.append("n/a" if value is None else f"{value:.2f}")
+                        cells.append("n/a" if value is None else f"{value:.6f}")
                     out.write(f"| {size} | {cells[0]} | {cells[1]} | {cells[2]} |\n")
                 out.write("\n")
 

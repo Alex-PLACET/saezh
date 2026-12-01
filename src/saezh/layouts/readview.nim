@@ -42,7 +42,8 @@ proc readView*[T: PrimitiveType](a: sink PrimitiveArray[T]): PrimitiveReadView[T
 
 proc header*[T: PrimitiveType](a: PrimitiveReadView[T]):
     PrimitiveReadHeader[T] {.inline.} =
-  ## The cached header **by value**: a pointer and a length (24 bytes), so
+  ## The cached header **by value**: pointers, a length and the validity
+  ## bits, so
   ## binding it per element is free, unlike materializing the owned `Array`.
   ## Use it to hoist the header out of a hot loop:
   ##
@@ -76,7 +77,8 @@ proc prefixTo*[T: PrimitiveType](a: PrimitiveReadSlice[T], n: int):
   result.header = a.header
   result.header.length = n
 
-proc asArray*[T: PrimitiveType](a: PrimitiveReadView[T]): lent Array {.inline.} =
+proc asArray*[T: PrimitiveType](a: PrimitiveReadView[
+    T]): lent Array {.inline.} =
   ## Borrowed type-erased array, including validity and field metadata.
   a.owner
 
@@ -122,7 +124,7 @@ proc `==`*[T: PrimitiveType](a, b: PrimitiveReadView[T]): bool =
 # One bounds-checked body for both view kinds. `source` is the address of the
 # caller's own header, so the length read for the check is a field of the value
 # the loop iterates.
-template rawAt(T: typedesc[PrimitiveType], headerExpr: untyped,
+template rawAt(T: typedesc[FixedWidthType], headerExpr: untyped,
                index: int, limit = -1): untyped =
   ## `headerExpr` is expanded **once**; it may be a header value, a pointer, or
   ## a call returning either. No error channel is introduced, so the bounds
@@ -142,29 +144,31 @@ template rawAt(T: typedesc[PrimitiveType], headerExpr: untyped,
     template hoff: int = (when T is bool: bound.bitOffset else: 0)
   # Branch-free: for `limit < 0` the comparison falls back to `hlen`.
   let checked = (if limit >= 0: limit else: hlen)
-  when T is bool:  # LCOV_EXCL_LINE type-generic when: no instructions of its own
+  when T is bool: # LCOV_EXCL_LINE type-generic when: no instructions of its own
     if index < 0 or index >= checked:
       raise newException(IndexDefect, "index out of bounds")
     T(getBit(hdata, cast[int](uint(hoff) + uint(index))))
   else:
-    type ElementSlot = system.array[sizeof(T), byte]  # LCOV_EXCL_LINE type alias inside a generic template
+    type ElementSlot = system.array[sizeof(T),
+        byte] # LCOV_EXCL_LINE type alias inside a generic template
     let slots = cast[ptr UncheckedArray[ElementSlot]](hdata)
     {.push boundChecks: on.}
     let selected = unsafeAddr slots.toOpenArray(
-      0, cast[int](uint(checked) - 1'u))[index]  # LCOV_EXCL_LINE continuation of the bounds-checked load
+      0, cast[int](uint(checked) - 1'u))[
+          index] # LCOV_EXCL_LINE continuation of the bounds-checked load
     {.pop.}
-    var v: T
+    var v {.noInit.}: T
     copyMem(addr v, selected, sizeof(T))
     v
 
-template readAt*[T: PrimitiveType](h: PrimitiveReadHeader[T], i: int,
+template readAt*[T: FixedWidthType](h: PrimitiveReadHeader[T], i: int,
                                    bound: int = -1): T =
   ## Raw slot `i` through a header value obtained from `header`. A template, so
   ## it adds no error channel and hot loops stay vectorizable. `bound` selects
   ## the limit to check against; it must not exceed the header's length.
   rawAt(T, h, i, bound)
 
-template readAt*[T: PrimitiveType](header: ptr PrimitiveReadHeader[T],
+template readAt*[T: FixedWidthType](header: ptr PrimitiveReadHeader[T],
                                    i: int, bound: int = -1): T =
   ## Pointer form of `readAt`; prefer the value form in hot loops.
   rawAt(T, header, i, bound)
@@ -180,11 +184,11 @@ template value*[T: PrimitiveType](a: PrimitiveReadView[T], i: int,
   ## the loop's, so the comparison folds into the loop and the sweep
   ## vectorizes.
   ##
-  ## Takes the cached header by value (24 bytes), so this does not copy the
+  ## Takes the cached header by value, so this does not copy the
   ## owned `Array`. For a whole-range sweep, hoist `view.header` or use
   ## `prefixTo(n)` / `rawValues(n)`.
   block:
-    let index = i            # evaluated before the receiver, as documented
+    let index = i # evaluated before the receiver, as documented
     let h = header(a)
     rawAt(T, unsafeAddr(h), index, checkedLimit(bound, h.length))
 

@@ -57,7 +57,7 @@ const
   CheckedSum = [[0x000002ceu32, 0x000001dfu32, 0x000001a9u32, 0x00000377u32],
                 [0x0000015bu32, 0x0000024au32, 0x00000314u32, 0x000001ebu32]]
 
-var gArr: PrimitiveArray[int32]   ## The slice the mutable timed bodies read.
+var gArr: PrimitiveArray[int32] ## The slice the mutable timed bodies read.
 var gView: PrimitiveReadView[int32] ## Owning view over an identical slice.
 var gPrefix: PrimitiveReadSlice[int32] ## Zero-copy window over gView.
 
@@ -92,7 +92,7 @@ proc optionalIndexed(a: PrimitiveArray[int32], n: int): int32 {.noinline.} =
   var acc = 0'i32
   for i in 0 ..< n:
     let v = a[i]
-    if v.isSome:                 # consume the value, not just its presence
+    if v.isSome: # consume the value, not just its presence
       acc = acc xor v.get
   barrier()
   keep acc
@@ -130,7 +130,8 @@ proc rawIndexedBound(a: PrimitiveArray[int32], n: int): int32 {.noinline.} =
   keep acc
   acc
 
-proc rawViewIndexed(view: PrimitiveReadView[int32], n: int): int32 {.noinline.} =
+proc rawViewIndexed(view: PrimitiveReadView[int32],
+    n: int): int32 {.noinline.} =
   ## `n` validated once by `values(n)`, which then iterates a zero-copy window
   ## so the loop bound and the accessor's bound are the same value.
   var acc = 0'i32
@@ -161,7 +162,8 @@ proc rawViewBound(view: PrimitiveReadView[int32], n: int): int32 {.noinline.} =
   keep acc
   acc
 
-proc rawViewPrefix(view: PrimitiveReadSlice[int32], n: int): int32 {.noinline.} =
+proc rawViewPrefix(view: PrimitiveReadSlice[int32],
+    n: int): int32 {.noinline.} =
   ## `view` is already narrowed to the timed range (`prefixTo`), so the
   ## accessor's own bound is the loop bound; `n` is accepted for the shared
   ## timing signature only.
@@ -209,7 +211,7 @@ proc buildFull(density: int): PrimitiveArray[int32] =
   for j in 0 ..< vals.len:
     vals[j] = int32((j * PayloadMul) mod PayloadMod)
     valid[j] = not isNullAt(j, density)
-  newPrimitiveArray[int32](vals, valid)   # payload kept for null slots too
+  newPrimitiveArray[int32](vals, valid) # payload kept for null slots too
 
 proc expectedSum(mode: string, oi, di: int): uint32 =
   if mode in CheckedModes: CheckedSum[oi][di] else: RawSum[oi]
@@ -224,8 +226,8 @@ template timeCase(off, density: int, modeName: string, scan, source: untyped) =
     if runs(nm):
       bench(nm, @[Slots], proc(n: int): int = n,
             proc(_: int) =
-              let arg {.cursor.} = source
-              discard scan(arg, Slots))
+        let arg {.cursor.} = source
+        discard scan(arg, Slots))
 
 # --- driver -----------------------------------------------------------------
 

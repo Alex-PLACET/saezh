@@ -6,7 +6,8 @@ import ./helpers
 
 suite "BinaryViewArray":
   ltest "byte-level view encoding":
-    var a = newStringViewArray(@["", "short", "exactly12byt", "a very long string value!"])
+    var a = newStringViewArray(@["", "short", "exactly12byt",
+        "a very long string value!"])
     check a.len == 4
     let p = a.asArray.buffers[1].dataPtr
     # length 0

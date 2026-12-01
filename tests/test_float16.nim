@@ -40,7 +40,7 @@ suite "float16":
     for x in [0.0'f32, 1.0, -1.0, 0.5, -0.25, 65504.0, 0.00006103515625]:
       check toFloat32(toFloat16(x)) == x
 
-  ltest "equality": 
+  ltest "equality":
     check toFloat16(1.0) == toFloat16(1.0)
     check toFloat16(0.0) == toFloat16(-0.0)
     check not (toFloat16(NaN.float32) == toFloat16(NaN.float32))

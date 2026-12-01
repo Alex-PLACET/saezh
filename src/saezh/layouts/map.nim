@@ -62,6 +62,10 @@ proc bounds*(a: MapArray, i: int): Slice[int] =
   let (lo, hi) = listOffsets(a.base, i)
   lo ..< hi
 
+template readHeader*(a: MapArray): ListReadHeader[int32] =
+  ## Header over the map's `int32` entry offsets and row validity.
+  makeListReadHeader[int32](a.base)
+
 proc `[]`*(a: MapArray, i: int): Value = mapValueAt(a.base, i)
 iterator items*(a: MapArray): Value =
   ## Yields each element as a map `Value`.

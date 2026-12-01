@@ -51,7 +51,7 @@ suite "Buffer edge paths":
     # Exactly one allocation of the new capacity replaced the old one.
     check bytesAllocated() == before + int64(b.cap - 64)
     let grown = bytesAllocated()
-    b.reserve(8)  # already big enough: no-op
+    b.reserve(8) # already big enough: no-op
     check bytesAllocated() == grown
 
   ltest "setLen grow zero-fills a reused buffer":

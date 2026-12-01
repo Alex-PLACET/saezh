@@ -18,7 +18,7 @@ const
   densityModulus* = 100
     ## Null-density scale: element `i` is null when `(i * density) mod 100 < density`.
   valueMask* = 0x3f
-    ## Payload values repeat every 64 elements, so XOR does not cancel.
+    ## Payload values repeat every 64 elements.
   tableHeader* = "| Size | ns/op (min) | ns/op (median) | ns/elem (median) |\n" &
     "|---:|---:|---:|---:|"
     ## Column header every benchmark table shares.
@@ -50,6 +50,8 @@ type
     quick*: bool
     filter*: string
     outPath*: string
+    verifyCases*: bool
+    ## Execute each real body once and print its checksum instead of timing it.
 
 const
   fullSizes* = [100, 1000, 10_000, 100_000]
@@ -63,11 +65,13 @@ proc config*(): BenchConfig = gConfig
 
 proc sizes*(c = gConfig): seq[int] =
   ## Sizes to run: a small set for `--quick`, Sparrow-like sizes otherwise.
-  if c.quick: @quickSizes else:
-    @fullSizes
+  # 19 distinguishes bool payload parity from presence-only parity.
+  if c.verifyCases: @[19]
+  elif c.quick: @quickSizes
+  else: @fullSizes
 
 proc configure*() =
-  ## Parses `--quick`, `--filter:<substring>` and `--out:<path>`.
+  ## Parses `--quick`, `--filter`, `--out` and untimed `--verify-cases`.
   var p = initOptParser()
   for kind, key, val in p.getopt():
     if kind != cmdLongOption:
@@ -76,7 +80,13 @@ proc configure*() =
     of "quick": gConfig.quick = true
     of "filter": gConfig.filter = val
     of "out": gConfig.outPath = val
+    of "verify-cases": gConfig.verifyCases = true
     else: discard
+
+proc rowLine*(size: int, minNs, medNs: float): string =
+  ## One table row. Kept out of the `bench` template so its `strformat`
+  ## interpolation expands against this proc's locals, not the caller's body.
+  &"\n| {size} | {minNs:.1f} | {medNs:.1f} | {medNs / float(max(size, 1)):.2f} |"
 
 proc runs*(name: string): bool =
   ## Whether `name` matches `--filter` (everything runs without a filter).
@@ -85,35 +95,50 @@ proc runs*(name: string): bool =
 
 proc nowNs(): int64 = getMonoTime().ticks
 
-proc bench*[T](name: string, sizes: openArray[int],
-               prepare: proc(n: int): T {.closure.},
-               body: proc(data: T) {.closure.}) =
-  ## Times `body(prepare(n))` for every `n` in `sizes`: one untimed warmup, an
-  ## iteration count sized from the next run so each repetition lasts >= 50 ms,
-  ## then 5 repetitions. Reports min and median ns/op and median ns/elem.
+template bench*(name: string, sizes: openArray[int],
+                prepare, body: untyped, resolve: untyped = nil) =
+  ## Prepare the owner and optionally resolve borrowed accessors before timing.
+  ## The untyped body expands as the caller's own proc, so inline iterators
+  ## do not cross a closure boundary. Verify mode executes that same body once.
   if not runs(name):
-    return
-  var table = "\n### " & name & "\n\n" & tableHeader
-  for n in sizes:
-    let data = prepare(n)
-    body(data)                                  # warmup, untimed
-    let start = nowNs()
-    body(data)
-    let single = max(nowNs() - start, 1)
-    let iters = max(1, targetNs div single)
-    var samples = newSeq[float](repetitions)
-    for r in 0 ..< samples.len:
-      let t0 = nowNs()
-      for _ in 0 ..< iters:
-        body(data)
-      samples[r] = float(nowNs() - t0) / float(iters)
-    samples.sort()
-    let med = samples[repetitions div 2]
-    table.add &"\n| {n} | {samples[0]:.1f} | {med:.1f} | {med / float(max(n, 1)):.2f} |"
-  gTables.add table
+    discard
+  else:
+    var table = "\n### " & name & "\n\n" & tableHeader
+    for size in sizes:
+      let data = prepare(size)
+      when not (typeof(resolve) is typeof(nil)):
+        # Keep `data` alive: resolved headers borrow its storage.
+        let access = resolve(data)
+      template invoke() =
+        when typeof(resolve) is typeof(nil):
+          body(data)
+        else:
+          body(access)
+      if gConfig.verifyCases:
+        gSink = 0
+        invoke()
+        echo name, "\t", size, "\t", gSink
+        continue
+      invoke()                                    # warmup, untimed
+      let start = nowNs()
+      invoke()
+      let single = max(nowNs() - start, 1)
+      let iters = max(1, targetNs div single)
+      var samples = newSeq[float](repetitions)
+      for r in 0 ..< samples.len:
+        let t0 = nowNs()
+        for _ in 0 ..< iters:
+          invoke()
+        samples[r] = float(nowNs() - t0) / float(iters)
+      samples.sort()
+      let med = samples[repetitions div 2]
+      table.add rowLine(size, samples[0], med)
+    gTables.add table
 
 proc finish*() =
   ## Emits every collected table and, with `--out:<path>`, writes it there too.
+  if gConfig.verifyCases:
+    return
   let text = gTables.join("\n") & "\n"
   echo text
   if gConfig.outPath.len > 0:

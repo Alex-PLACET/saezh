@@ -15,11 +15,12 @@
 //   value_offset()      array/array_nested.h:101
 //   GetValueIndices()   array/array_dict.h
 //   type_code()/value_offset()  array/array_nested.h:753
-//   ree_util span       util/ree_util.h:248
+//   run_ends()/values()  array/array_run_end.h (sequential run cursor)
 //
 // Accessors that are out-of-line or return an owned object (field(), child(),
 // indices(), Make*) are resolved once before the loop.
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -32,7 +33,6 @@
 #include <vector>
 
 #include <arrow/api.h>
-#include <arrow/util/ree_util.h>
 
 #include "bench_common_cpp.hpp"
 
@@ -153,6 +153,26 @@ arrow::Status build_timestamp(int n, int density, std::shared_ptr<arrow::Array>*
     arrow::TimestampBuilder b(arrow::timestamp(arrow::TimeUnit::MICRO), arrow::default_memory_pool());
     return fill_builder(n, density, b, out, [](auto& bld, int i) {
         return bld.Append(cb::int_value(i));
+    });
+}
+
+arrow::Status build_decimal32(int n, int density, std::shared_ptr<arrow::Array>* out)
+{
+    arrow::Decimal32Builder b(arrow::decimal32(cb::kDecimal32Precision, cb::kDecimalScale));
+    return fill_builder(n, density, b, out, [](auto& bld, int i) {
+        return bld.Append(
+            arrow::Decimal32(static_cast<std::int32_t>(cb::int_value(i) * cb::kUnscaledFactor))
+        );
+    });
+}
+
+arrow::Status build_decimal64(int n, int density, std::shared_ptr<arrow::Array>* out)
+{
+    arrow::Decimal64Builder b(arrow::decimal64(cb::kDecimal64Precision, cb::kDecimalScale));
+    return fill_builder(n, density, b, out, [](auto& bld, int i) {
+        return bld.Append(
+            arrow::Decimal64(static_cast<std::int64_t>(cb::int_value(i) * cb::kUnscaledFactor))
+        );
     });
 }
 
@@ -278,8 +298,10 @@ arrow::Status build_sparse_union(int n, int density, std::shared_ptr<arrow::Arra
     arrow::Int8Builder type_ids_builder;
     for (int i = 0; i < n; ++i)
     {
-        ARROW_RETURN_NOT_OK(a.Append(static_cast<std::int32_t>(cb::int_value(i))));
-        ARROW_RETURN_NOT_OK(b.Append(cb::int_value(i)));
+        const bool null = cb::is_null_at(i, density);
+        ARROW_RETURN_NOT_OK(null ? a.AppendNull()
+                                 : a.Append(static_cast<std::int32_t>(cb::int_value(i))));
+        ARROW_RETURN_NOT_OK(null ? b.AppendNull() : b.Append(cb::int_value(i)));
         ARROW_RETURN_NOT_OK(type_ids_builder.Append(static_cast<std::int8_t>(i % cb::kUnionChildCount)));
     }
     std::shared_ptr<arrow::Array> child_a;
@@ -310,12 +332,14 @@ arrow::Status build_dense_union(int n, int density, std::shared_ptr<arrow::Array
         if (use_a)
         {
             ARROW_RETURN_NOT_OK(offsets_builder.Append(next_a++));
-            ARROW_RETURN_NOT_OK(a.Append(static_cast<std::int32_t>(cb::int_value(i))));
+            ARROW_RETURN_NOT_OK(cb::is_null_at(i, density) ? a.AppendNull()
+                : a.Append(static_cast<std::int32_t>(cb::int_value(i))));
         }
         else
         {
             ARROW_RETURN_NOT_OK(offsets_builder.Append(next_b++));
-            ARROW_RETURN_NOT_OK(b.Append(cb::int_value(i)));
+            ARROW_RETURN_NOT_OK(cb::is_null_at(i, density) ? b.AppendNull()
+                : b.Append(cb::int_value(i)));
         }
     }
     std::shared_ptr<arrow::Array> child_a;
@@ -383,7 +407,7 @@ void bench_primitive(const char* layout, int n, int density, const std::shared_p
         {
             const std::optional<T> v = p->IsNull(i) ? std::optional<T>()
                                                      : std::optional<T>(p->Value(i));
-            acc ^= (v.has_value() ? 1 : 0);
+            acc ^= static_cast<std::int64_t>(v.value_or(T{}));
         }
         cb::keep(acc);
     };
@@ -415,7 +439,7 @@ void bench_bool(int n, int density, const std::shared_ptr<arrow::BooleanArray>& 
         {
             const std::optional<bool> v = p->IsNull(i) ? std::optional<bool>()
                                                        : std::optional<bool>(p->Value(i));
-            acc ^= (v.has_value() ? 1 : 0);
+            acc ^= static_cast<std::int64_t>(v.value_or(false));
         }
         cb::keep(acc);
     };
@@ -483,14 +507,17 @@ void bench_fixed_binary(int n, int density, const std::shared_ptr<arrow::FixedSi
             const std::optional<const std::uint8_t*> v = p->IsNull(i)
                                                              ? std::optional<const std::uint8_t*>()
                                                              : std::optional<const std::uint8_t*>(p->GetValue(i));
-            acc ^= (v.has_value() ? 1 : 0);
+            acc ^= v ? static_cast<std::int64_t>(**v) : 0;
         }
         cb::keep(acc);
     };
     cb::run_modes("FixedSizeBinaryArray", "arrow", n, density, rawAcc, checkedAcc, optionalAcc);
 }
 
-void bench_decimal128(int n, int density, const std::shared_ptr<arrow::Decimal128Array>& typed)
+// The three decimal widths share one read path: the typed arrays differ only
+// in the width of `GetValue`'s bytes.
+template <class ArrayType, class DecimalType>
+void bench_decimal(const char* layout, int n, int density, const std::shared_ptr<ArrayType>& typed)
 {
     const auto* p = typed.get();
     const auto rawAcc = [p, n]() {
@@ -514,14 +541,14 @@ void bench_decimal128(int n, int density, const std::shared_ptr<arrow::Decimal12
         std::int64_t acc = 0;
         for (int i = 0; i < n; ++i)
         {
-            const std::optional<arrow::Decimal128> v =
-                p->IsNull(i) ? std::optional<arrow::Decimal128>()
-                             : std::optional<arrow::Decimal128>(arrow::Decimal128(p->GetValue(i)));
-            acc ^= (v.has_value() ? 1 : 0);
+            const std::optional<DecimalType> v =
+                p->IsNull(i) ? std::optional<DecimalType>()
+                             : std::optional<DecimalType>(DecimalType(p->GetValue(i)));
+            acc ^= v ? static_cast<std::int64_t>(v->native_endian_bytes()[0]) : 0;
         }
         cb::keep(acc);
     };
-    cb::run_modes("Decimal128Array", "arrow", n, density, rawAcc, checkedAcc, optionalAcc);
+    cb::run_modes(layout, "arrow", n, density, rawAcc, checkedAcc, optionalAcc);
 }
 
 // Lists and maps share one read path: maps are lists over an entries struct.
@@ -532,8 +559,8 @@ void bench_list_like(const char* layout, int n, int density, const std::shared_p
         std::int64_t acc = 0;
         for (int i = 0; i < n; ++i)
         {
-            cb::keep(static_cast<std::int64_t>(p->value_offset(i)) +
-                     static_cast<std::int64_t>(p->value_length(i)));
+            acc ^= static_cast<std::int64_t>(p->value_offset(i)) +
+                   static_cast<std::int64_t>(p->value_length(i));
         }
         cb::keep(acc);
     };
@@ -541,9 +568,9 @@ void bench_list_like(const char* layout, int n, int density, const std::shared_p
         std::int64_t acc = 0;
         for (int i = 0; i < n; ++i)
         {
-            cb::keep(p->IsNull(i) ? 0
-                                  : static_cast<std::int64_t>(p->value_offset(i)) +
-                                        static_cast<std::int64_t>(p->value_length(i)));
+            acc ^= p->IsNull(i) ? 0
+                                : static_cast<std::int64_t>(p->value_offset(i)) +
+                                      static_cast<std::int64_t>(p->value_length(i));
         }
         cb::keep(acc);
     };
@@ -557,7 +584,7 @@ void bench_list_like(const char* layout, int n, int density, const std::shared_p
                                    std::make_pair(static_cast<std::int64_t>(p->value_offset(i)),
                                                   static_cast<std::int64_t>(p->value_length(i)))
                                );
-            acc ^= (v.has_value() ? 1 : 0);
+            acc ^= v ? v->first + v->second : 0;
         }
         cb::keep(acc);
     };
@@ -592,7 +619,7 @@ void bench_struct(int n, int density, const std::shared_ptr<arrow::StructArray>&
         {
             const std::optional<std::int32_t> v = p->IsNull(i) ? std::optional<std::int32_t>()
                                                                : std::optional<std::int32_t>(f->Value(i));
-            acc ^= (v.has_value() ? 1 : 0);
+            acc ^= v.value_or(0);
         }
         cb::keep(acc);
     };
@@ -627,7 +654,7 @@ void bench_dictionary(int n, int density, const std::shared_ptr<arrow::Dictionar
         {
             const std::optional<std::int32_t> v = p->IsNull(i) ? std::optional<std::int32_t>()
                                                                : std::optional<std::int32_t>(idx->Value(i));
-            acc ^= (v.has_value() ? 1 : 0);
+            acc ^= v.value_or(0);
         }
         cb::keep(acc);
     };
@@ -637,38 +664,46 @@ void bench_dictionary(int n, int density, const std::shared_ptr<arrow::Dictionar
 void bench_run_end(int n, int density, const std::shared_ptr<arrow::RunEndEncodedArray>& typed)
 {
     const auto* p = typed.get();
-    // RunEndEncodedArray has no per-index accessor: the public read path is the
-    // run-end span iterator. Build the span once, then position an iterator per
-    // index (that is what reading one logical element costs).
-    const arrow::ArraySpan ree_span{*p->data()};
-    const arrow::ree_util::RunEndEncodedArraySpan<std::int32_t> span(ree_span);
-    const auto rawAcc = [&span, n]() {
-        std::int64_t acc = 0;
+    const auto run_ends = std::static_pointer_cast<arrow::Int32Array>(p->run_ends());
+    const auto* ends = run_ends->raw_values();
+    const auto num_runs = run_ends->length();
+    const auto start = p->offset();
+    const auto* values = p->values().get();
+    // Both drivers measure a forward sequential sweep, not n binary searches.
+    const auto walk = [ends, num_runs, start, n](auto&& consume) {
+        if (n == 0) return;
+        std::int64_t run = start == 0 ? 0
+            : std::upper_bound(ends, ends + num_runs, start) - ends;
+        std::int64_t end = ends[run];
         for (int i = 0; i < n; ++i)
         {
-            auto it = span.iterator(i);
-            acc ^= (it.index_into_array());
+            const auto logical = start + i;
+            while (run < num_runs - 1 && end <= logical)
+            {
+                end = ends[++run];
+            }
+            consume(run);
         }
+    };
+    const auto rawAcc = [walk]() {
+        std::int64_t acc = 0;
+        walk([&acc](std::int64_t run) { acc ^= run; });
         cb::keep(acc);
     };
-    const auto checkedAcc = [p, &span, n]() {
+    const auto checkedAcc = [walk, values]() {
         std::int64_t acc = 0;
-        for (int i = 0; i < n; ++i)
-        {
-            auto it = span.iterator(i);
-            acc ^= (p->IsNull(i) ? 0 : it.index_into_array());
-        }
+        walk([&acc, values](std::int64_t run) {
+            acc ^= values->IsNull(run) ? 0 : run;
+        });
         cb::keep(acc);
     };
-    const auto optionalAcc = [p, &span, n]() {
+    const auto optionalAcc = [walk, values]() {
         std::int64_t acc = 0;
-        for (int i = 0; i < n; ++i)
-        {
-            auto it = span.iterator(i);
-            const std::optional<std::int64_t> v = p->IsNull(i) ? std::optional<std::int64_t>()
-                                                               : std::optional<std::int64_t>(it.index_into_array());
-            acc ^= (v.has_value() ? 1 : 0);
-        }
+        walk([&acc, values](std::int64_t run) {
+            const std::optional<std::int64_t> v = values->IsNull(run)
+                ? std::optional<std::int64_t>() : std::optional<std::int64_t>(run);
+            acc ^= v.value_or(0);
+        });
         cb::keep(acc);
     };
     cb::run_modes("RunEndEncodedArray", "arrow", n, density, rawAcc, checkedAcc, optionalAcc);
@@ -702,10 +737,11 @@ void bench_sparse_union(int n, int density, const std::shared_ptr<arrow::SparseU
         std::int64_t acc = 0;
         for (int i = 0; i < n; ++i)
         {
-            const std::int64_t raw = p->type_code(i) == 0 ? c0->Value(i) : c1->Value(i);
-            const std::optional<std::int64_t> v = p->IsNull(i) ? std::optional<std::int64_t>()
-                                                               : std::optional<std::int64_t>(raw);
-            acc ^= (v.has_value() ? 1 : 0);
+            const std::optional<std::int64_t> v = p->IsNull(i)
+                ? std::optional<std::int64_t>()
+                : std::optional<std::int64_t>(
+                    p->type_code(i) == 0 ? c0->Value(i) : c1->Value(i));
+            acc ^= v.value_or(0);
         }
         cb::keep(acc);
     };
@@ -745,10 +781,10 @@ void bench_dense_union(int n, int density, const std::shared_ptr<arrow::DenseUni
         {
             const std::int8_t code = p->type_code(i);
             const std::int32_t off = p->value_offset(i);
-            const std::int64_t raw = code == 0 ? c0->Value(off) : c1->Value(off);
-            const std::optional<std::int64_t> v = p->IsNull(i) ? std::optional<std::int64_t>()
-                                                               : std::optional<std::int64_t>(raw);
-            acc ^= (v.has_value() ? 1 : 0);
+            const std::optional<std::int64_t> v = p->IsNull(i)
+                ? std::optional<std::int64_t>()
+                : std::optional<std::int64_t>(code == 0 ? c0->Value(off) : c1->Value(off));
+            acc ^= v.value_or(0);
         }
         cb::keep(acc);
     };
@@ -848,9 +884,20 @@ int main(int argc, char** argv)
          [](const char* l, int n, int d, const std::shared_ptr<arrow::Array>& a) {
              bench_primitive<std::int64_t>(l, n, d, std::static_pointer_cast<arrow::TimestampArray>(a));
          }},
+        {"Decimal32Array", build_decimal32,
+         [](const char* l, int n, int d, const std::shared_ptr<arrow::Array>& a) {
+             bench_decimal<arrow::Decimal32Array, arrow::Decimal32>(
+                 l, n, d, std::static_pointer_cast<arrow::Decimal32Array>(a));
+         }},
+        {"Decimal64Array", build_decimal64,
+         [](const char* l, int n, int d, const std::shared_ptr<arrow::Array>& a) {
+             bench_decimal<arrow::Decimal64Array, arrow::Decimal64>(
+                 l, n, d, std::static_pointer_cast<arrow::Decimal64Array>(a));
+         }},
         {"Decimal128Array", build_decimal128,
-         [](const char*, int n, int d, const std::shared_ptr<arrow::Array>& a) {
-             bench_decimal128(n, d, std::static_pointer_cast<arrow::Decimal128Array>(a));
+         [](const char* l, int n, int d, const std::shared_ptr<arrow::Array>& a) {
+             bench_decimal<arrow::Decimal128Array, arrow::Decimal128>(
+                 l, n, d, std::static_pointer_cast<arrow::Decimal128Array>(a));
          }},
         {"ListArray", build_list,
          [](const char* l, int n, int d, const std::shared_ptr<arrow::Array>& a) {

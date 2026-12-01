@@ -21,17 +21,21 @@ suite "value":
     check mapValue(@[toValue(1'i32)], @[toValue(2'i32)]).kind == dtMap
     check nullValue().kind == dtNull
     check toValue(DaysTimeInterval(days: 1, milliseconds: 2)).kind == dtIntervalDaysTime
-    check toValue(MonthDayNanoInterval(months: 1, days: 2, nanoseconds: 3)).kind == dtIntervalMonthDayNanoseconds
+    check toValue(MonthDayNanoInterval(months: 1, days: 2,
+        nanoseconds: 3)).kind == dtIntervalMonthDayNanoseconds
 
   ltest "equality":
     check toValue(1'i32) == toValue(1'i32)
     check not (toValue(1'i32) == toValue(2'i32))
     check not (toValue(1'i32) == toValue(1'i64))
-    check structValue(@["a"], @[toValue(1'i32)]) == structValue(@["z"], @[toValue(1'i32)])
-    check not (structValue(@["a"], @[toValue(1'i32)]) == structValue(@["a"], @[toValue(2'i32)]))
+    check structValue(@["a"], @[toValue(1'i32)]) == structValue(@["z"], @[
+        toValue(1'i32)])
+    check not (structValue(@["a"], @[toValue(1'i32)]) == structValue(@["a"], @[
+        toValue(2'i32)]))
     check mapValue(@[toValue(1'i32)], @[toValue(2'i32)]) ==
       mapValue(@[toValue(1'i32)], @[toValue(2'i32)])
-    check listValue(@[toValue(1'i32), nullValue()]) == listValue(@[toValue(1'i32), nullValue()])
+    check listValue(@[toValue(1'i32), nullValue()]) == listValue(@[toValue(
+        1'i32), nullValue()])
     check toValue(Decimal[int32](value: 1'i32, scale: 2)) !=
       toValue(Decimal[int32](value: 1'i32, scale: 3))
 

@@ -334,7 +334,7 @@ proc writeFixedPayload(dst: var Buffer, index: int, target: DataType,
     if byteWidth(target) > 0:
       copyMem(offsetPtr(dst.dataPtr, off), unsafeAddr v.bytesVal[0], byteWidth(target))
   else:
-    raise storeError(v, target)  # LCOV_EXCL_LINE incompatible-payload message
+    raise storeError(v, target) # LCOV_EXCL_LINE incompatible-payload message
 
 proc readFixedPayload(a: Array, physical: int): Value =
   let target = a.dtype
@@ -518,7 +518,14 @@ proc isNullAt*(a: Array, i: int): bool {.inline.} =
     runEndIsNullAt(a, i)
   else:
     if a.isDictionary:
-      return dictionaryValueAt(a, i).kind == dtNull
+      # Nullity without building a `Value`: a null key is null, out-of-range
+      # keys raise as `dictionaryValueAt` does, otherwise the entry decides.
+      let key = readFixedKey(a, i)
+      if key < 0:
+        return true
+      if key >= a.dict[0].len:
+        raise newException(ValueError, "dictionary key out of range")
+      return isNullAt(a.dict[0], key)
     not validityAt(a, a.offset + i)
 
 proc valueAt*(a: Array, i: int): Value =

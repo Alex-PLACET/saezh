@@ -16,7 +16,8 @@ suite "metadata":
     for pairs in allPairs:
       let encoded = encodeMetadata(pairs)
       if pairs.len == 0:
-        let decoded = decodeMetadata(if encoded.len == 0: nil else: unsafeAddr encoded[0])
+        let decoded = decodeMetadata(if encoded.len ==
+            0: nil else: unsafeAddr encoded[0])
         check decoded.len == 0
       else:
         check decodeMetadata(unsafeAddr encoded[0]) == pairs
