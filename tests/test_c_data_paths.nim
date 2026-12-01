@@ -39,6 +39,14 @@ suite "Export branches by layout":
     let back = importArrow(ex.array, ex.schema)
     check back == v.toArray
 
+  ltest "views import NULL sizes when there are no data buffers":
+    let v = newBinaryViewArray(@[@[byte 1], @[byte 2]])
+    var ex = exportArrow(v.toArray)
+    # Arrow C++ shape: validity, views, NULL sizes.
+    ex.array.buffers[2] = nil
+    ex.array.nBuffers = 3
+    check importArrow(ex.array, ex.schema) == v.toArray
+
   ltest "dictionary array exports a dictionary schema and array":
     var d = newDictionaryArray[int16]([0'i16, 1'i16],
                                       newStringArray(@["x", "y"]).toArray)

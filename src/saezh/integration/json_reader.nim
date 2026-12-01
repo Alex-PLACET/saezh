@@ -240,13 +240,11 @@ proc validityBuffer(node: JsonNode): Buffer =
     bits[i] = (if x.kind == JString: parseBool(x.getStr) else: x.getInt != 0)
   packValidity(bits)
 
-proc childByName(node: JsonNode, name: string): JsonNode =
-  if not node.hasKey("children"):
+proc childAt(node: JsonNode, i: int): JsonNode =
+  ## Arrow JSON columns list children in field order; names may repeat.
+  if not node.hasKey("children") or i >= node["children"].len:
     return nil
-  for c in node["children"]:
-    if c["name"].getStr == name:
-      return c
-  nil
+  node["children"][i]
 
 proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
                  isDictionary = true): Array
@@ -438,7 +436,7 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
   of dtList, dtLargeList:
     var children: seq[Array]
     let childField = field["children"][0]
-    let childColumn = childByName(column, childField["name"].getStr)
+    let childColumn = childAt(column, 0)
     children.add buildColumn(childColumn, childField, j)
     var offsets = newBuffer((count + 1) * offsetWidth(k))
     var offs = jsonInts(column["OFFSET"])
@@ -453,7 +451,7 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
   of dtListView, dtLargeListView:
     var children: seq[Array]
     let childField = field["children"][0]
-    let childColumn = childByName(column, childField["name"].getStr)
+    let childColumn = childAt(column, 0)
     children.add buildColumn(childColumn, childField, j)
     let w = offsetWidth(k)
     var offsets = newBuffer(count * w)
@@ -473,19 +471,19 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
   of dtFixedSizeList:
     var children: seq[Array]
     let childField = field["children"][0]
-    let childColumn = childByName(column, childField["name"].getStr)
+    let childColumn = childAt(column, 0)
     children.add buildColumn(childColumn, childField, j)
     result = finish(@[validBuf], children)
   of dtStruct:
     var children: seq[Array]
-    for childField in field["children"]:
-      let childColumn = childByName(column, childField["name"].getStr)
+    for i, childField in field["children"].elems:
+      let childColumn = childAt(column, i)
       children.add buildColumn(childColumn, childField, j)
     result = finish(@[validBuf], children)
   of dtMap:
     var children: seq[Array]
     let entriesField = field["children"][0]
-    let entriesColumn = childByName(column, entriesField["name"].getStr)
+    let entriesColumn = childAt(column, 0)
     children.add buildColumn(entriesColumn, entriesField, j)
     var offsets = newBuffer((count + 1) * 4)
     var offs = jsonInts(column["OFFSET"])
@@ -496,8 +494,8 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
     result = finish(@[validBuf, offsets], children)
   of dtSparseUnion:
     var children: seq[Array]
-    for childField in field["children"]:
-      let childColumn = childByName(column, childField["name"].getStr)
+    for i, childField in field["children"].elems:
+      let childColumn = childAt(column, i)
       children.add buildColumn(childColumn, childField, j)
     var tids = newBuffer(count)
     if column.hasKey("TYPE_ID"):
@@ -507,8 +505,8 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
     result = finish(@[tids], children)
   of dtDenseUnion:
     var children: seq[Array]
-    for childField in field["children"]:
-      let childColumn = childByName(column, childField["name"].getStr)
+    for i, childField in field["children"].elems:
+      let childColumn = childAt(column, i)
       children.add buildColumn(childColumn, childField, j)
     var tids = newBuffer(count)
     var offs = newBuffer(count * sizeof(int32))
@@ -523,8 +521,8 @@ proc buildColumn(column: JsonNode, field: JsonNode, j: JsonNode,
     result = finish(@[tids, offs], children)
   of dtRunEndEncoded:
     var children: seq[Array]
-    for childField in field["children"]:
-      let childColumn = childByName(column, childField["name"].getStr)
+    for i, childField in field["children"].elems:
+      let childColumn = childAt(column, i)
       children.add buildColumn(childColumn, childField, j)
     result = newArrayFromBuffers(dt, count, @[], children)
     result.nullCount = 0

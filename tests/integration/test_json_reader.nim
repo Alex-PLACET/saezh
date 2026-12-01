@@ -95,6 +95,10 @@ suite "integration JSON reader":
     check batch.children.len == 3
     check batch.children[0].name == "ints"
     check batch.children[1].name == "ints"
+    # Same-named struct children bind by position, not by name.
+    let s = batch.children[2]
+    check s.children[0].nullCount == 0
+    check s.children[1].nullCount == 1
 
   ltest "non-canonical map names preserved":
     let j = readJsonFile(jsonDir() / "non_canonical_map.json")

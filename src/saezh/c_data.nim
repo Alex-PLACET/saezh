@@ -318,8 +318,9 @@ proc importArrayNode(arr: ptr ArrowArray, sch: ptr ArrowSchema,
     if arr.buffers[1] == nil:
       fail("nil views buffer")
     bufs.add importBuffer(arr.buffers[1], int(size) * viewSize, owner, borrowed)
+    # Producers may pass NULL sizes when there are no data buffers.
     let sizesPtr = arr.buffers[nBufs - 1]
-    if sizesPtr == nil:
+    if sizesPtr == nil and nData > 0:
       fail("nil view sizes buffer")
     let sizes = cast[ptr UncheckedArray[int64]](sizesPtr)
     for i in 0 ..< max(nData, 1):
