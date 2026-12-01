@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 690" font-family="sans-serif" font-size="12" fill="#888">
+<text x="190" y="18" font-size="14">saezh time / Arrow C++ time (100,000 rows, 50% null; lower is faster)</text>
+<rect x="190" y="28" width="10" height="10" fill="#4e79a7"/><text x="204" y="37">raw</text>
+<rect x="300" y="28" width="10" height="10" fill="#f28e2b"/><text x="314" y="37">checked</text>
+<rect x="410" y="28" width="10" height="10" fill="#59a14f"/><text x="424" y="37">optional</text>
+<line x1="190.0" y1="46" x2="190.0" y2="660" stroke="#888" stroke-width="0.4" stroke-dasharray="3 3"/><text x="190.0" y="676" text-anchor="middle">0.0×</text>
+<line x1="352.5" y1="46" x2="352.5" y2="660" stroke="#888" stroke-width="0.4" stroke-dasharray="3 3"/><text x="352.5" y="676" text-anchor="middle">0.5×</text>
+<line x1="515.0" y1="46" x2="515.0" y2="660" stroke="#888" stroke-width="1.5"/><text x="515.0" y="676" text-anchor="middle">1.0×</text>
+<line x1="677.5" y1="46" x2="677.5" y2="660" stroke="#888" stroke-width="0.4" stroke-dasharray="3 3"/><text x="677.5" y="676" text-anchor="middle">1.5×</text>
+<text x="182" y="66" text-anchor="end">Binary</text>
+<rect x="190" y="51" width="282.1" height="7" fill="#4e79a7"><title>BinaryArray raw: 0.120 vs 0.138 ns/elem (0.87×)</title></rect>
+<rect x="190" y="59" width="253.3" height="7" fill="#f28e2b"><title>BinaryArray checked: 0.464 vs 0.595 ns/elem (0.78×)</title></rect>
+<rect x="190" y="67" width="236.1" height="7" fill="#59a14f"><title>BinaryArray optional: 0.444 vs 0.611 ns/elem (0.73×)</title></rect>
+<text x="182" y="96" text-anchor="end">Boolean</text>
+<rect x="190" y="81" width="327.2" height="7" fill="#4e79a7"><title>BooleanArray raw: 0.668 vs 0.664 ns/elem (1.01×)</title></rect>
+<rect x="190" y="89" width="273.5" height="7" fill="#f28e2b"><title>BooleanArray checked: 0.461 vs 0.548 ns/elem (0.84×)</title></rect>
+<rect x="190" y="97" width="349.2" height="7" fill="#59a14f"><title>BooleanArray optional: 0.577 vs 0.537 ns/elem (1.07×)</title></rect>
+<text x="182" y="126" text-anchor="end">Date32</text>
+<rect x="190" y="111" width="181.8" height="7" fill="#4e79a7"><title>Date32Array raw: 0.067 vs 0.121 ns/elem (0.56×)</title></rect>
+<rect x="190" y="119" width="170.9" height="7" fill="#f28e2b"><title>Date32Array checked: 0.256 vs 0.488 ns/elem (0.53×)</title></rect>
+<rect x="190" y="127" width="289.8" height="7" fill="#59a14f"><title>Date32Array optional: 0.435 vs 0.488 ns/elem (0.89×)</title></rect>
+<text x="182" y="156" text-anchor="end">Decimal128</text>
+<rect x="190" y="141" width="272.1" height="7" fill="#4e79a7"><title>Decimal128Array raw: 0.325 vs 0.389 ns/elem (0.84×)</title></rect>
+<rect x="190" y="149" width="234.6" height="7" fill="#f28e2b"><title>Decimal128Array checked: 0.388 vs 0.537 ns/elem (0.72×)</title></rect>
+<rect x="190" y="157" width="294.7" height="7" fill="#59a14f"><title>Decimal128Array optional: 0.487 vs 0.537 ns/elem (0.91×)</title></rect>
+<text x="182" y="186" text-anchor="end">Decimal32</text>
+<rect x="190" y="171" width="103.8" height="7" fill="#4e79a7"><title>Decimal32Array raw: 0.116 vs 0.362 ns/elem (0.32×)</title></rect>
+<rect x="190" y="179" width="158.9" height="7" fill="#f28e2b"><title>Decimal32Array checked: 0.260 vs 0.531 ns/elem (0.49×)</title></rect>
+<rect x="190" y="187" width="261.5" height="7" fill="#59a14f"><title>Decimal32Array optional: 0.431 vs 0.535 ns/elem (0.80×)</title></rect>
+<text x="182" y="216" text-anchor="end">Decimal64</text>
+<rect x="190" y="201" width="128.0" height="7" fill="#4e79a7"><title>Decimal64Array raw: 0.143 vs 0.364 ns/elem (0.39×)</title></rect>
+<rect x="190" y="209" width="169.7" height="7" fill="#f28e2b"><title>Decimal64Array checked: 0.277 vs 0.531 ns/elem (0.52×)</title></rect>
+<rect x="190" y="217" width="288.1" height="7" fill="#59a14f"><title>Decimal64Array optional: 0.475 vs 0.536 ns/elem (0.89×)</title></rect>
+<text x="182" y="246" text-anchor="end">DenseUnion</text>
+<rect x="190" y="231" width="303.8" height="7" fill="#4e79a7"><title>DenseUnionArray raw: 0.426 vs 0.456 ns/elem (0.93×)</title></rect>
+<rect x="190" y="239" width="200.7" height="7" fill="#f28e2b"><title>DenseUnionArray checked: 2.819 vs 4.564 ns/elem (0.62×)</title></rect>
+<rect x="190" y="247" width="200.5" height="7" fill="#59a14f"><title>DenseUnionArray optional: 2.813 vs 4.560 ns/elem (0.62×)</title></rect>
+<text x="182" y="276" text-anchor="end">Dictionary</text>
+<rect x="190" y="261" width="191.7" height="7" fill="#4e79a7"><title>DictionaryArray raw: 0.071 vs 0.120 ns/elem (0.59×)</title></rect>
+<rect x="190" y="269" width="201.6" height="7" fill="#f28e2b"><title>DictionaryArray checked: 0.300 vs 0.484 ns/elem (0.62×)</title></rect>
+<rect x="190" y="277" width="313.8" height="7" fill="#59a14f"><title>DictionaryArray optional: 0.460 vs 0.476 ns/elem (0.97×)</title></rect>
+<text x="182" y="306" text-anchor="end">FixedSizeBinary</text>
+<rect x="190" y="291" width="299.8" height="7" fill="#4e79a7"><title>FixedSizeBinaryArray raw: 0.335 vs 0.364 ns/elem (0.92×)</title></rect>
+<rect x="190" y="299" width="218.8" height="7" fill="#f28e2b"><title>FixedSizeBinaryArray checked: 0.358 vs 0.531 ns/elem (0.67×)</title></rect>
+<rect x="190" y="307" width="323.5" height="7" fill="#59a14f"><title>FixedSizeBinaryArray optional: 0.528 vs 0.531 ns/elem (1.00×)</title></rect>
+<text x="182" y="336" text-anchor="end">Float64</text>
+<rect x="190" y="321" width="336.9" height="7" fill="#4e79a7"><title>Float64Array raw: 0.288 vs 0.278 ns/elem (1.04×)</title></rect>
+<rect x="190" y="329" width="244.8" height="7" fill="#f28e2b"><title>Float64Array checked: 0.403 vs 0.535 ns/elem (0.75×)</title></rect>
+<rect x="190" y="337" width="307.8" height="7" fill="#59a14f"><title>Float64Array optional: 0.504 vs 0.532 ns/elem (0.95×)</title></rect>
+<text x="182" y="366" text-anchor="end">Int32</text>
+<rect x="190" y="351" width="192.1" height="7" fill="#4e79a7"><title>Int32Array raw: 0.071 vs 0.120 ns/elem (0.59×)</title></rect>
+<rect x="190" y="359" width="174.0" height="7" fill="#f28e2b"><title>Int32Array checked: 0.262 vs 0.489 ns/elem (0.54×)</title></rect>
+<rect x="190" y="367" width="293.5" height="7" fill="#59a14f"><title>Int32Array optional: 0.439 vs 0.487 ns/elem (0.90×)</title></rect>
+<text x="182" y="396" text-anchor="end">Int64</text>
+<rect x="190" y="381" width="332.7" height="7" fill="#4e79a7"><title>Int64Array raw: 0.136 vs 0.133 ns/elem (1.02×)</title></rect>
+<rect x="190" y="389" width="180.6" height="7" fill="#f28e2b"><title>Int64Array checked: 0.254 vs 0.458 ns/elem (0.56×)</title></rect>
+<rect x="190" y="397" width="313.8" height="7" fill="#59a14f"><title>Int64Array optional: 0.435 vs 0.451 ns/elem (0.97×)</title></rect>
+<text x="182" y="426" text-anchor="end">LargeString</text>
+<rect x="190" y="411" width="354.0" height="7" fill="#4e79a7"><title>LargeStringArray raw: 0.194 vs 0.178 ns/elem (1.09×)</title></rect>
+<rect x="190" y="419" width="247.2" height="7" fill="#f28e2b"><title>LargeStringArray checked: 0.405 vs 0.532 ns/elem (0.76×)</title></rect>
+<rect x="190" y="427" width="273.6" height="7" fill="#59a14f"><title>LargeStringArray optional: 0.447 vs 0.531 ns/elem (0.84×)</title></rect>
+<text x="182" y="456" text-anchor="end">List</text>
+<rect x="190" y="441" width="161.3" height="7" fill="#4e79a7"><title>ListArray raw: 0.121 vs 0.244 ns/elem (0.50×)</title></rect>
+<rect x="190" y="449" width="196.9" height="7" fill="#f28e2b"><title>ListArray checked: 0.362 vs 0.597 ns/elem (0.61×)</title></rect>
+<rect x="190" y="457" width="222.3" height="7" fill="#59a14f"><title>ListArray optional: 0.454 vs 0.663 ns/elem (0.68×)</title></rect>
+<text x="182" y="486" text-anchor="end">Map</text>
+<rect x="190" y="471" width="159.8" height="7" fill="#4e79a7"><title>MapArray raw: 0.120 vs 0.244 ns/elem (0.49×)</title></rect>
+<rect x="190" y="479" width="199.0" height="7" fill="#f28e2b"><title>MapArray checked: 0.366 vs 0.598 ns/elem (0.61×)</title></rect>
+<rect x="190" y="487" width="218.7" height="7" fill="#59a14f"><title>MapArray optional: 0.449 vs 0.667 ns/elem (0.67×)</title></rect>
+<text x="182" y="516" text-anchor="end">RunEndEncoded</text>
+<rect x="190" y="501" width="165.5" height="7" fill="#4e79a7"><title>RunEndEncodedArray raw: 0.338 vs 0.663 ns/elem (0.51×)</title></rect>
+<rect x="190" y="509" width="282.4" height="7" fill="#f28e2b"><title>RunEndEncodedArray checked: 0.921 vs 1.060 ns/elem (0.87×)</title></rect>
+<rect x="190" y="517" width="189.7" height="7" fill="#59a14f"><title>RunEndEncodedArray optional: 0.619 vs 1.060 ns/elem (0.58×)</title></rect>
+<text x="182" y="546" text-anchor="end">SparseUnion</text>
+<rect x="190" y="531" width="273.6" height="7" fill="#4e79a7"><title>SparseUnionArray raw: 0.341 vs 0.405 ns/elem (0.84×)</title></rect>
+<rect x="190" y="539" width="223.3" height="7" fill="#f28e2b"><title>SparseUnionArray checked: 2.703 vs 3.935 ns/elem (0.69×)</title></rect>
+<rect x="190" y="547" width="223.2" height="7" fill="#59a14f"><title>SparseUnionArray optional: 2.737 vs 3.986 ns/elem (0.69×)</title></rect>
+<text x="182" y="576" text-anchor="end">String</text>
+<rect x="190" y="561" width="289.0" height="7" fill="#4e79a7"><title>StringArray raw: 0.122 vs 0.138 ns/elem (0.89×)</title></rect>
+<rect x="190" y="569" width="229.4" height="7" fill="#f28e2b"><title>StringArray checked: 0.420 vs 0.596 ns/elem (0.71×)</title></rect>
+<rect x="190" y="577" width="239.9" height="7" fill="#59a14f"><title>StringArray optional: 0.440 vs 0.596 ns/elem (0.74×)</title></rect>
+<text x="182" y="606" text-anchor="end">Struct</text>
+<rect x="190" y="591" width="190.2" height="7" fill="#4e79a7"><title>StructArray raw: 0.070 vs 0.120 ns/elem (0.59×)</title></rect>
+<rect x="190" y="599" width="172.0" height="7" fill="#f28e2b"><title>StructArray checked: 0.256 vs 0.484 ns/elem (0.53×)</title></rect>
+<rect x="190" y="607" width="310.9" height="7" fill="#59a14f"><title>StructArray optional: 0.457 vs 0.477 ns/elem (0.96×)</title></rect>
+<text x="182" y="636" text-anchor="end">Timestamp</text>
+<rect x="190" y="621" width="350.1" height="7" fill="#4e79a7"><title>TimestampArray raw: 0.143 vs 0.133 ns/elem (1.08×)</title></rect>
+<rect x="190" y="629" width="191.7" height="7" fill="#f28e2b"><title>TimestampArray checked: 0.272 vs 0.460 ns/elem (0.59×)</title></rect>
+<rect x="190" y="637" width="332.4" height="7" fill="#59a14f"><title>TimestampArray optional: 0.475 vs 0.464 ns/elem (1.02×)</title></rect>
+</svg>

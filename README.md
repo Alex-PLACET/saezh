@@ -75,6 +75,33 @@ let runs = buildRunEndEncoded(@[1'i32, 1, 2, 2], int16)
 echo runs.numRuns                         # 2
 ```
 
+### Nested, decimal and encoded layouts
+
+```nim
+# List: one child array plus n + 1 offsets; validity marks null lists.
+let values = newPrimitiveArray[int32]([1'i32, 2, 3, 4, 5])
+let lists = newListArray(values.toArray, [0, 2, 2, 5],
+                         validity = [true, false, true])
+echo $lists.toArray                       # [[1, 2], null, [3, 4, 5]]
+
+# Struct: named child arrays of equal length.
+let people = newStructArray(@[
+  newPrimitiveArray[int32]([30'i32, 41], name = "age").toArray,
+  newStringArray(@["ann", "bob"], name = "name").toArray])
+echo people.fieldNames                    # @["age", "name"]
+
+# Decimal: unscaled integers with precision and scale.
+let prices = newDecimalArray[int64]([12345'i64, 99], precision = 10, scale = 2)
+echo $prices.toArray                      # [123.45, 0.99]
+
+# Encode any Array as a dictionary or as runs.
+let colors = newStringArray(@["red", "blue", "red", "red"])
+echo dictionaryEncode(colors.toArray, int8).dictionary.len   # 2
+let ree = runEndEncode(newPrimitiveArray[int32]([7'i32, 7, 7, 9]).toArray,
+                       int16)
+echo ree.numRuns                          # 2
+```
+
 ### Type-erased access
 
 `Array` is the type-erased layout every wrapper wraps. It carries the type,
@@ -134,25 +161,39 @@ echo struct.fieldCount                    # 2
 
 ### Fast reads
 
-Repeated reads of a primitive column can hoist the payload header out of the
-loop. The header is a value (pointer plus length), so binding it per element is
-free, and `value(i, bound)` keeps its bounds check while letting the compiler
-fold it into the loop bound:
+Every layout has a `readHeader`: a plain value (pointers, offsets, length)
+resolved once, outside the loop. Headers never copy buffers and honour slice
+and bit offsets.
 
 ```nim
-let view = newPrimitiveArray[int32](@[10'i32, 20, 30]).readView()
-let h = view.header
-var total = 0
-for i in 0 ..< h.length:
-  total += int(h.readAt(i))
+let a = newPrimitiveArray[int64]([1'i64, 2, 3, 4],
+                                 validity = [true, false, true, true])
+let h = a.readHeader
 
-for v in view.rawValues(2):               # first 2, no validity read
-  total += int(v)
+var total = 0'i64
+for i in validIndices(h):                 # skips empty validity bytes
+  total += h.unsafeReadAt(i)
+echo total                                # 8
+
+for v in items(h):                        # Option[int64] per row
+  if v.isSome: total += v.get
+
+# Run-end encoded: forward cursor, one run-end comparison per row.
+let runs = runEndEncode(newPrimitiveArray[int32]([7'i32, 7, 9]).toArray, int16)
+for (row, run) in runs.readHeader(int16).runs:
+  discard (row, run)                      # (0, 0) (1, 0) (2, 1)
 ```
 
+| Iterator | Yields | Use |
+|---|---|---|
+| `validIndices(h)` | logical index of each non-null row | sparse or mixed validity |
+| `items(h)` | `Option[T]` per row | null-aware value access |
+| `runs(h)` / `validRuns(h)` | `(row, run)`, all rows / non-null rows | run-end encoded |
+| `optionalRuns(h)` | `(row, Option[physical run])` | run-end encoded, null-aware |
+
 `PrimitiveArray` also exposes `values` (raw, validity-skipped),
-`rawValues(n)` and `items` (as `Option[T]`). Do not mutate or resize an array
-while iterating it.
+`rawValues(n)` and `readView()` for a header bound to an owned array. Do not
+mutate or resize an array while iterating it.
 
 ### Errors
 
@@ -161,51 +202,127 @@ with a message naming the type (`invalid <format> array: …`,
 `cannot store <kind> value in <format> array`). Out-of-range indexing raises
 `IndexDefect`. Sliced nested, union, run-end-encoded and dictionary arrays
 cannot be mutated in place and raise `ValueError` when they are.
+
+## Arrow interoperability
+
+saezh is checked against Arrow C++ with Arrow's own integration harness,
+[archery](https://arrow.apache.org/docs/developers/continuous_integration/archery.html),
+through the C Data Interface in both directions:
+
+| Phase | Direction | Result |
+|---|---|---|
+| C Data, `ArrowSchema` | Arrow C++ exports, saezh imports | pass |
+| C Data, `ArrowArray` | Arrow C++ exports, saezh imports | pass |
+| C Data, `ArrowSchema` | saezh exports, Arrow C++ imports | pass |
+| C Data, `ArrowArray` | saezh exports, Arrow C++ imports | pass |
+
+**0 failures, 3 skips** over every generated and golden integration file,
+including primitives, decimals, dates/intervals/durations, binary and string
+views, list views, nested and recursive nested types, maps (canonical and
+non-canonical names), dense and sparse unions, dictionaries (nested, ordered,
+unsigned), run-end encoded, extension types, custom metadata and duplicate
+field names. The three skips are cases Arrow C++ itself does not support over
+the C `ArrowSchema`. archery also checks that released memory returns to zero.
+
+Run it with `ci/run_archery.sh` (Docker, or podman when no Docker daemon is
+running). It builds an image from `ci/docker/integration.dockerfile`, builds
+the saezh shared library (`nimble integrationLib`) and Arrow C++, then runs
+the C Data phases.
+
 ## Performance
 
-Median of 5 repetitions, after one warmup. Rerun `nimble bench` and
-`nimble benchCross` on the target machine before quoting them.
+Read throughput against Arrow C++ (Release build) over 20 layouts, three read
+modes, four null densities (0, 10, 50, 90 %) and four sizes (100 to 100 000
+rows): 960 cells per driver. Median of 5 repetitions after one warmup, pinned
+to one core (`taskset -c 4`). Ratios are saezh time divided by Arrow time:
+below 1 is faster.
 
-Int32 read probe — 16 381 slots, physical offset 0, 0 % null, pinned to CPU 4
-(`run_reads.sh`):
+The three modes consume the same payload-derived value in both drivers:
 
-| Read path | saezh (ns/element) | Arrow C++ (ns/element) |
+- **raw**: read every value, ignoring validity;
+- **checked**: test validity, substitute zero for nulls;
+- **optional**: build an `Option`/`std::optional` per row and consume the
+  value, not just presence.
+
+<img src="benchmarks/charts/ratio-100k-50null.svg" alt="saezh/Arrow C++ time ratio per layout and mode, 100 000 rows, 50% null">
+
+<img src="benchmarks/charts/ratio-100k-0null.svg" alt="saezh/Arrow C++ time ratio per layout and mode, 100 000 rows, no nulls">
+
+### Summary
+
+| Rows | saezh faster | Within 1.25× | Median ratio | Slowest cell |
+|---:|---:|---:|---:|---|
+| 100 | 211 / 240 | 237 / 240 | 0.68× | Timestamp raw, 10 % null, 1.39× |
+| 1 000 | 204 / 240 | 240 / 240 | 0.69× | Timestamp raw, 0 % null, 1.22× |
+| 10 000 | 204 / 240 | 240 / 240 | 0.69× | Boolean checked, 10 % null, 1.18× |
+| 100 000 | 201 / 240 | 240 / 240 | 0.69× | Boolean checked, 10 % null, 1.18× |
+
+At 100 000 rows, by mode and by null density:
+
+| Mode | saezh faster | Median ratio |
 |---|---:|---:|
-| Raw scan (`values` iterator) | 0.07 | 0.07 |
-| Raw scan, explicit bound (`rawValues(n)`) | 0.07 | 0.07 |
-| Raw indexed (`value(i)`) | 0.40 | **0.07** |
-| Raw indexed, checked (`value(i, n)`) | 0.27 | 0.28 |
-| `isNull` + value | 0.85 | 0.98 |
-| `Option[T]` iterator (`items`) | 0.29 | 1.00 |
-| `Option[T]` indexed (`[]`) | 0.84 | 6.45 |
+| raw | 60 / 80 | 0.84× |
+| checked | 77 / 80 | 0.54× |
+| optional | 64 / 80 | 0.81× |
 
-The Arrow C++ comparison resolves typed accessors and borrowed headers before
-timing, keeping each owner alive throughout the sweeps. All three modes consume
-the same payload-derived value: `raw` ignores validity, `checked` substitutes
-zero for nulls, and `optional` wraps and consumes the value rather than presence.
-Run-end encoded rows measure forward sequential traversal in both drivers.
+| Null density | saezh faster | Median ratio |
+|---:|---:|---:|
+| 0 % | 55 / 60 | 0.27× |
+| 10 % | 50 / 60 | 0.80× |
+| 50 % | 53 / 60 | 0.73× |
+| 90 % | 43 / 60 | 0.80× |
 
-Run `nimble benchCross -- --verify-cases` to check the actual bodies against an
-independent reference for all 20 layouts, three modes and four null densities.
-Filtered/quick runs write scratch reports; a full run writes
-`benchmarks/RESULTS-cross.md`. Full runs save Arrow's 960 measurements once in
-`benchmarks/BASELINE-arrow.md` and reuse them thereafter, retiming only saezh.
-The baseline records its source, compiler, library, host and pinned CPU; a
-context mismatch fails rather than silently rerunning Arrow. Set
-`ARROW_BASELINE` to a new file to deliberately establish a different baseline.
-Ratios use median ns/op divided by size, not rounded ns/element values.
+### Per layout, 100 000 rows, 50 % null (ns/element)
 
-`validIndices` skips empty validity bytes, fast-paths full bytes and enumerates
-set bits in mixed bytes. Run-end headers expose `runs` (including null runs)
-and `validRuns`; both yield `(logical index, physical run index)` in order.
+| Layout | raw saezh | raw Arrow | checked saezh | checked Arrow | optional saezh | optional Arrow |
+|---|---:|---:|---:|---:|---:|---:|
+| Int32 | 0.071 | 0.120 | 0.262 | 0.489 | 0.439 | 0.487 |
+| Int64 | 0.136 | 0.133 | 0.254 | 0.458 | 0.435 | 0.451 |
+| Float64 | 0.288 | 0.278 | 0.403 | 0.535 | 0.504 | 0.532 |
+| Boolean | 0.668 | 0.664 | 0.461 | 0.548 | 0.577 | 0.537 |
+| Date32 | 0.067 | 0.121 | 0.256 | 0.488 | 0.435 | 0.488 |
+| Timestamp | 0.143 | 0.133 | 0.272 | 0.460 | 0.475 | 0.464 |
+| Decimal32 | 0.116 | 0.362 | 0.260 | 0.531 | 0.431 | 0.535 |
+| Decimal64 | 0.143 | 0.364 | 0.277 | 0.531 | 0.475 | 0.536 |
+| Decimal128 | 0.325 | 0.389 | 0.388 | 0.537 | 0.487 | 0.537 |
+| FixedSizeBinary | 0.335 | 0.364 | 0.358 | 0.531 | 0.528 | 0.531 |
+| String | 0.122 | 0.138 | 0.420 | 0.596 | 0.440 | 0.596 |
+| LargeString | 0.194 | 0.178 | 0.405 | 0.532 | 0.447 | 0.531 |
+| Binary | 0.120 | 0.138 | 0.464 | 0.595 | 0.444 | 0.611 |
+| List | 0.121 | 0.244 | 0.362 | 0.597 | 0.454 | 0.663 |
+| Map | 0.120 | 0.244 | 0.366 | 0.598 | 0.449 | 0.667 |
+| Struct | 0.070 | 0.120 | 0.256 | 0.484 | 0.457 | 0.477 |
+| Dictionary | 0.071 | 0.120 | 0.300 | 0.484 | 0.460 | 0.476 |
+| RunEndEncoded | 0.338 | 0.663 | 0.921 | 1.060 | 0.619 | 1.060 |
+| SparseUnion | 0.341 | 0.405 | 2.703 | 3.935 | 2.737 | 3.986 |
+| DenseUnion | 0.426 | 0.456 | 2.819 | 4.564 | 2.813 | 4.560 |
 
-Append, 100 000 elements, from `nimble bench` (`results_primitive.md`,
-`results_string.md`):
+Remaining gaps are within 1.1× (Boolean optional, LargeString/Timestamp raw)
+and inside run-to-run noise on the test machine. All 960 cells are in
+[`benchmarks/RESULTS-cross.md`](benchmarks/RESULTS-cross.md).
 
-| Case | Median (ns/element) | Median (ns/op) |
-|---|---:|---:|
-| `PrimitiveArray[int32].add` | 15.08 | 1 508 007.9 |
-| `StringArray.add` (7-byte strings) | 48.50 | 4 850 145.8 |
+### Methodology
+
+Both drivers resolve typed accessors and borrowed headers before timing and
+keep each owner alive throughout. `nimble benchCross -- --verify-cases` checks
+the 240 timed bodies (20 layouts × 3 modes × 4 densities) against an
+independent Python reference in both drivers, untimed.
+
+A full run writes `benchmarks/RESULTS-cross.md`. Arrow's 960 measurements are
+recorded once in `benchmarks/BASELINE-arrow.md`, with source, compiler,
+library, host and pinned CPU; later runs retime only saezh, and a context
+mismatch fails rather than silently re-timing Arrow. Set `ARROW_BASELINE` to a
+new file to establish a different baseline. Regenerate the charts with
+`benchmarks/cross/plot_results.py <arrow.md> <saezh.md> <out.svg> [density]`.
+
+### Writes
+
+Append, 100 000 elements, from `nimble bench`:
+
+| Case | ns/element |
+|---|---:|
+| `PrimitiveArray[int32].add` | 15.08 |
+| `StringArray.add` (7-byte strings) | 48.50 |
 
 ## Development
 
@@ -215,7 +332,7 @@ nimble testIntegration   # Arrow integration JSON golden files via a shared lib
 nimble bench             # release-mode benchmarks (-- --quick for small sizes)
 nimble coverage          # line coverage (>= 99.9 % enforced)
 nimble sanitize          # ASan/UBSan run
-nimble archery           # cross-implementation run against Arrow C++ (Docker)
+nimble archery           # Arrow C++ integration via archery (Docker/podman)
 nimble benchCross        # Arrow-vs-saezh read benchmark (needs an Arrow C++
                          # Release build; see benchmarks/RESULTS-cross.md)
 nimble benchCross -- --verify-cases  # 240 payload checksums per driver, untimed
@@ -223,7 +340,8 @@ nimble benchCross -- --verify-cases  # 240 payload checksums per driver, untimed
 
 The suite covers all 31 Arrow integration JSON fixtures, round-trips every
 `DataTypeKind` through the C Data Interface, and checks the mutation API against
-a `seq[Option[T]]` model.
+a `seq[Option[T]]` model. `ci/run_archery.sh` runs Arrow's own integration
+harness against Arrow C++ (see [Arrow interoperability](#arrow-interoperability)).
 
 Coverage exclusions are in-source: a line ending in `# LCOV_EXCL_LINE <reason>`
 is a statement gcov cannot attribute (it executes, but gcc folds it onto a
