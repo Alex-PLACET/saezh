@@ -2,14 +2,14 @@ name: Integration
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
   workflow_dispatch:
 
 jobs:
   archery:
     name: archery (external library vs Arrow C++)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: bash ci/run_archery.sh
