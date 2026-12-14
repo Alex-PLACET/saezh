@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" alt="saezh logo" width="240"></p>
+
 # saezh
 
 Apache Arrow columnar in-memory format for Nim.
