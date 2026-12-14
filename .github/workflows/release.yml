@@ -1,0 +1,28 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: '2.4.x'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag must match the nimble version
+        run: |
+          v="$(sed -n 's/^version *= *"\(.*\)"/\1/p' saezh.nimble)"
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != nimble version v$v"; exit 1; }
+      - run: nimble test
+      - run: nimble testIntegration
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag
